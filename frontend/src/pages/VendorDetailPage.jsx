@@ -1,0 +1,263 @@
+import { useEffect, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { getVendor } from "../api/client";
+
+function formatMoney(value) {
+  return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+}
+
+function formatDateLabel(isoDate) {
+  // Parse YYYY-MM-DD as local date so timezone offsets don't shift it back a day
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatServicePrice(service, guestsNum) {
+  const base = formatMoney(service.base_price);
+  if (service.price_unit === "per_person") {
+    if (guestsNum > 0) {
+      const total = formatMoney(Number(service.base_price) * guestsNum);
+      return `${total} (${base}/person × ${guestsNum})`;
+    }
+    return `${base} / person`;
+  }
+  if (service.price_unit === "per_hour") return `${base} / hour`;
+  if (service.price_unit === "per_item") return `${base} / item`;
+  return `${base} flat`;
+}
+
+function guestFitWarning(service, guestsNum) {
+  if (!guestsNum) return null;
+  if (service.min_guests && guestsNum < service.min_guests) {
+    return `Requires at least ${service.min_guests} guests`;
+  }
+  if (service.max_guests && guestsNum > service.max_guests) {
+    return `Supports up to ${service.max_guests} guests`;
+  }
+  return null;
+}
+
+export default function VendorDetailPage() {
+  const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const [guests, setGuests] = useState(searchParams.get("guests") || "");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+
+    getVendor(id)
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (loading) {
+    return (
+      <main className="container">
+        <div className="status-box">Loading vendor details...</div>
+      </main>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <main className="container">
+        <Link to="/" className="back-link">← Back to Search</Link>
+        <div className="status-box status-error">
+          {error || "Vendor not found."}
+        </div>
+      </main>
+    );
+  }
+
+  const { vendor, services, reviews, next_free_dates } = data;
+  const guestsNum = Number(guests) > 0 ? Number(guests) : 0;
+  const mainServices = services.filter((s) => !s.is_add_on);
+  const addOnServices = services.filter((s) => s.is_add_on);
+
+  return (
+    <main className="container">
+      <div className="detail-top-bar">
+        <Link to="/" className="back-link">← Back to Search</Link>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() =>
+            setNotice("Boards are coming in Step 9 — you'll be able to save this vendor to any board.")
+          }
+        >
+          + Save to Board
+        </button>
+      </div>
+
+      {notice && (
+        <div className="notice-box">
+          <span>{notice}</span>
+          <button type="button" className="notice-close" onClick={() => setNotice("")}>
+            ×
+          </button>
+        </div>
+      )}
+
+      <section className="detail-header">
+        <div className="card-top">
+          <span className="badge">{vendor.category}</span>
+          <span className="rating">
+            {vendor.avg_rating != null
+              ? `★ ${Number(vendor.avg_rating).toFixed(1)} (${vendor.review_count} reviews)`
+              : "No reviews yet"}
+          </span>
+        </div>
+        <h1>{vendor.name}</h1>
+        <p className="vendor-location">
+          {vendor.city}, {vendor.county} County
+        </p>
+        <p className="detail-desc">{vendor.description}</p>
+        <div className="contact-row">
+          {vendor.email && <span>Email: {vendor.email}</span>}
+          {vendor.phone && <span>Phone: {vendor.phone}</span>}
+        </div>
+      </section>
+
+      <div className="detail-layout">
+        <div className="detail-main">
+          <section className="detail-section">
+            <div className="section-header">
+              <h2>Services & Pricing</h2>
+              <label className="inline-guests">
+                <span>Estimate for guests:</span>
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="e.g. 100"
+                  value={guests}
+                  onChange={(e) => setGuests(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {mainServices.map((s) => {
+              const warning = guestFitWarning(s, guestsNum);
+              return (
+                <div key={s.id} className="service-row">
+                  <div>
+                    <div className="service-title">{s.name}</div>
+                    {s.description && <p className="service-desc">{s.description}</p>}
+                    {(s.min_guests || s.max_guests) && (
+                      <div className="service-meta">
+                        Guests: {s.min_guests ?? "Any"} – {s.max_guests ?? "Any"}
+                      </div>
+                    )}
+                    {warning && <div className="hint-warn">{warning}</div>}
+                  </div>
+                  <div className="service-action">
+                    <div className="price">{formatServicePrice(s, guestsNum)}</div>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() =>
+                        setNotice(
+                          `Booking "${s.name}" will be enabled in Step 7 once we add login and events.`
+                        )
+                      }
+                    >
+                      Book Service
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {addOnServices.length > 0 && (
+              <>
+                <h3 className="subsection-title">Optional Add-ons</h3>
+                {addOnServices.map((s) => (
+                  <div key={s.id} className="service-row service-addon">
+                    <div>
+                      <div className="service-title">
+                        {s.name} <span className="addon-tag">Add-on</span>
+                      </div>
+                      {s.description && <p className="service-desc">{s.description}</p>}
+                    </div>
+                    <div className="service-action">
+                      <div className="price">{formatServicePrice(s, guestsNum)}</div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() =>
+                          setNotice(
+                            `Adding "${s.name}" to an event will be enabled in Steps 6–7.`
+                          )
+                        }
+                      >
+                        Add to Event
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </section>
+
+          <section className="detail-section">
+            <h2>Recent Reviews ({reviews.length})</h2>
+            {reviews.length === 0 ? (
+              <p className="muted-text">No reviews yet for this vendor.</p>
+            ) : (
+              <div className="reviews-list">
+                {reviews.map((r) => (
+                  <article key={r.id} className="review-card">
+                    <div className="review-top">
+                      <strong>{r.reviewer}</strong>
+                      <span className="rating">{"★".repeat(r.rating)}</span>
+                    </div>
+                    {r.comment && <p className="review-comment">{r.comment}</p>}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <aside className="detail-sidebar">
+          <section className="detail-section">
+            <h2>Next Open Dates</h2>
+            <p className="muted-text">Upcoming available Fri–Sun dates:</p>
+            {next_free_dates.length === 0 ? (
+              <p className="muted-text">No open dates listed.</p>
+            ) : (
+              <ul className="date-list">
+                {next_free_dates.map((d) => (
+                  <li key={d} className="date-pill">
+                    {formatDateLabel(d)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </aside>
+      </div>
+    </main>
+  );
+}

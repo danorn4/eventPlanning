@@ -39,6 +39,7 @@ NOTES = f"""Notes about this database:
 - events.status is one of: planning, booked, completed, cancelled.
 - events.event_type is one of: wedding, birthday, corporate, anniversary, graduation, other.
 - services.price_unit is one of: flat, per_hour, per_person, per_item.
+- services.is_add_on is TRUE for optional extras (extra hours, dessert table, upgrades) and FALSE for main packages. Unless the user asks for add-ons, filter with is_add_on = false when finding main services or cheapest packages.
 - A vendor's category name is in categories.name (DJ, Photographer, Caterer, Venue, Photo Booth, Florist, Videographer).
 - Vendor location is vendors.city and vendors.county (county values look like 'Utah', 'Salt Lake', 'Summit').
 - Use the vendor_ratings view for average ratings and the event_budget_summary view for budget questions.
@@ -110,18 +111,22 @@ BAD_WORDS = re.compile(
 
 
 def get_schema_text(conn):
-    """Describe tables, columns, comments, and foreign keys by reading the live database."""
+    """Describe public tables, columns, comments, and foreign keys by reading the live database."""
     cols = conn.execute("""
         SELECT c.table_name, c.column_name, c.data_type, c.is_nullable,
                col_description(cl.oid, c.ordinal_position::int) AS comment
         FROM information_schema.columns c
         JOIN pg_class cl ON cl.relname = c.table_name AND cl.relnamespace = 'public'::regnamespace
         WHERE c.table_schema = 'public'
+          AND c.table_name NOT IN ('boards', 'board_items')
         ORDER BY c.table_name, c.ordinal_position
     """).fetchall()
     fks = conn.execute("""
         SELECT conrelid::regclass::text AS tbl, pg_get_constraintdef(oid) AS def
-        FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::regnamespace
+        FROM pg_constraint
+        WHERE contype = 'f'
+          AND connamespace = 'public'::regnamespace
+          AND conrelid::regclass::text NOT IN ('boards', 'board_items')
     """).fetchall()
 
     tables = {}

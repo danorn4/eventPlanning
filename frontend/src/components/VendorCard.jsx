@@ -1,0 +1,55 @@
+import { Link } from "react-router-dom";
+
+function formatPrice(vendor, guests) {
+  if (vendor.starting_price == null) return "Contact for pricing";
+
+  const amount = Number(vendor.starting_price).toLocaleString("en-US", {
+    maximumFractionDigits: 0,
+  });
+  const unit = vendor.starting_price_unit;
+
+  if (unit === "per_person") {
+    return guests ? `$${amount} est. (${guests} guests)` : `$${amount} / person`;
+  }
+  if (unit === "per_hour") return `$${amount} / hr`;
+  if (unit === "per_item") return `$${amount} / item`;
+  return `From $${amount}`;
+}
+
+export default function VendorCard({ vendor, guests }) {
+  const ratingText =
+    vendor.avg_rating != null
+      ? `★ ${Number(vendor.avg_rating).toFixed(1)} (${vendor.review_count})`
+      : "No reviews yet";
+
+  const detailUrl = guests
+    ? `/vendors/${vendor.id}?guests=${encodeURIComponent(guests)}`
+    : `/vendors/${vendor.id}`;
+
+  return (
+    <Link to={detailUrl} className="vendor-card-link">
+      <article className="vendor-card">
+        <div className="card-top">
+          <span className="badge">{vendor.category}</span>
+          <span className="rating">{ratingText}</span>
+        </div>
+
+        <h3 className="vendor-name">{vendor.name}</h3>
+        <p className="vendor-location">
+          {vendor.city}, {vendor.county} County
+        </p>
+        <p className="vendor-desc">{vendor.description}</p>
+
+        <div className="card-bottom">
+          <div>
+            <div className="price">{formatPrice(vendor, guests)}</div>
+            {vendor.starting_service_name && (
+              <div className="service-label">{vendor.starting_service_name}</div>
+            )}
+          </div>
+          <span className="card-cta">View details →</span>
+        </div>
+      </article>
+    </Link>
+  );
+}

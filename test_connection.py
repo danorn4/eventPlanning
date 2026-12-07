@@ -1,4 +1,4 @@
-"""Checks that both database logins work and that ai_readonly cannot write.
+"""Checks that both database logins work and that ai_readonly cannot write or read private tables.
 
 Nothing is saved: the admin write test is rolled back.
 """
@@ -30,7 +30,7 @@ def main():
                 "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
             ).fetchone()[0]
             check("Admin can connect", True)
-            check("Schema has 8 tables", tables == 8, f"found {tables}")
+            check("Schema has 10 tables", tables == 10, f"found {tables}")
 
             # Write test, rolled back so nothing is saved
             try:
@@ -51,6 +51,14 @@ def main():
                 check("Read-only can read tables", True)
             except Exception as e:
                 check("Read-only can read tables", False, str(e).splitlines()[0])
+                conn.rollback()
+
+            try:
+                conn.execute("SELECT count(*) FROM boards").fetchone()
+                check("Read-only is blocked from boards", False, "read succeeded!")
+            except Exception as e:
+                check("Read-only is blocked from boards", True, str(e).splitlines()[0])
+            finally:
                 conn.rollback()
 
             try:
