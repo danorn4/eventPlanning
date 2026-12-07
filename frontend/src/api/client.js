@@ -126,3 +126,14 @@ export function deleteBoardItem(itemId) {
     method: "DELETE",
   });
 }
+
+export function createReview(bookingId, rating, comment = "") {
+  return request(`/bookings/${bookingId}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      rating: Number(rating),
+      comment: comment.trim() || null,
+    }),
+  });
+}

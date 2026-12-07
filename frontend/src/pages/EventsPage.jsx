@@ -4,6 +4,7 @@ import {
   cancelBooking,
   confirmBooking,
   createEvent,
+  createReview,
   deleteEvent,
   getEvent,
   getEvents,
@@ -49,6 +50,13 @@ export default function EventsPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(INITIAL_FORM);
+
+  // Inline review form state
+  const [reviewingBookingId, setReviewingBookingId] = useState(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -85,6 +93,7 @@ export default function EventsPage() {
 
   async function handleSelectEvent(id) {
     setSelectedId(id);
+    setReviewingBookingId(null);
     setSearchParams({ eventId: String(id) });
     setError("");
     try {
@@ -178,6 +187,23 @@ export default function EventsPage() {
       await loadEvents(selectedId);
     } catch (err) {
       setError(err.message);
+    }
+  }
+
+  async function handleSubmitReview(e, bookingId) {
+    e.preventDefault();
+    setSubmittingReview(true);
+    setError("");
+    try {
+      await createReview(bookingId, reviewRating, reviewComment);
+      setReviewingBookingId(null);
+      setReviewRating(5);
+      setReviewComment("");
+      await loadEvents(selectedId);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubmittingReview(false);
     }
   }
 
@@ -410,50 +436,115 @@ export default function EventsPage() {
                   selectedDetail.bookings.map((b) => (
                     <div
                       key={b.id}
-                      className={`service-row ${b.status === "cancelled" ? "booking-cancelled" : ""}`}
+                      className={`booking-block ${b.status === "cancelled" ? "booking-cancelled" : ""}`}
                     >
-                      <div>
-                        <div className="service-title">
-                          {b.service_name}{" "}
-                          <span className={`status-pill status-${b.status}`}>{b.status}</span>
+                      <div className="service-row" style={{ borderTop: "none", paddingBottom: 8 }}>
+                        <div>
+                          <div className="service-title">
+                            {b.service_name}{" "}
+                            <span className={`status-pill status-${b.status}`}>{b.status}</span>
+                          </div>
+                          <p className="service-desc">
+                            <Link
+                              to={`/vendors/${b.vendor_id}?eventId=${selectedDetail.event.id}`}
+                              className="back-link"
+                            >
+                              {b.vendor_name}
+                            </Link>{" "}
+                            · {b.category}
+                            {b.quantity > 1 ? ` · Qty: ${b.quantity}` : ""}
+                          </p>
+                          {b.confirmation_code && (
+                            <div className="service-meta">Confirmation: {b.confirmation_code}</div>
+                          )}
+                          {b.review_id && (
+                            <div className="reviewed-badge">
+                              Reviewed: {"★".repeat(b.review_rating)}
+                              {b.review_comment ? ` — “${b.review_comment}”` : ""}
+                            </div>
+                          )}
                         </div>
-                        <p className="service-desc">
-                          <Link
-                            to={`/vendors/${b.vendor_id}?eventId=${selectedDetail.event.id}`}
-                            className="back-link"
-                          >
-                            {b.vendor_name}
-                          </Link>{" "}
-                          · {b.category}
-                          {b.quantity > 1 ? ` · Qty: ${b.quantity}` : ""}
-                        </p>
-                        {b.confirmation_code && (
-                          <div className="service-meta">Confirmation: {b.confirmation_code}</div>
-                        )}
+                        <div className="service-action">
+                          <div className="price">{formatMoney(b.agreed_price)}</div>
+                          <div className="service-controls">
+                            {b.status === "pending" && (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={() => handleConfirmBooking(b.id)}
+                              >
+                                Confirm
+                              </button>
+                            )}
+                            {b.status === "confirmed" && !b.review_id && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => {
+                                  setReviewingBookingId(
+                                    reviewingBookingId === b.id ? null : b.id
+                                  );
+                                  setReviewRating(5);
+                                  setReviewComment("");
+                                }}
+                              >
+                                {reviewingBookingId === b.id ? "Close" : "Leave Review"}
+                              </button>
+                            )}
+                            {b.status !== "cancelled" && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => handleCancelBooking(b.id)}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="service-action">
-                        <div className="price">{formatMoney(b.agreed_price)}</div>
-                        <div className="service-controls">
-                          {b.status === "pending" && (
+
+                      {reviewingBookingId === b.id && (
+                        <form
+                          className="review-form-inline"
+                          onSubmit={(e) => handleSubmitReview(e, b.id)}
+                        >
+                          <div className="filter-grid">
+                            <label className="field">
+                              <span>Rating</span>
+                              <select
+                                value={reviewRating}
+                                onChange={(e) => setReviewRating(Number(e.target.value))}
+                              >
+                                <option value={5}>★★★★★ (5 - Excellent)</option>
+                                <option value={4}>★★★★ (4 - Great)</option>
+                                <option value={3}>★★★ (3 - Good)</option>
+                                <option value={2}>★★ (2 - Fair)</option>
+                                <option value={1}>★ (1 - Poor)</option>
+                              </select>
+                            </label>
+                            <label className="field field-wide">
+                              <span>Comment (optional)</span>
+                              <input
+                                type="text"
+                                placeholder="How did this vendor do?"
+                                value={reviewComment}
+                                onChange={(e) => setReviewComment(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                          <div className="filter-footer">
+                            <span />
                             <button
-                              type="button"
+                              type="submit"
                               className="btn-primary"
-                              onClick={() => handleConfirmBooking(b.id)}
+                              disabled={submittingReview}
                             >
-                              Confirm
+                              {submittingReview ? "Submitting..." : "Submit Review"}
                             </button>
-                          )}
-                          {b.status !== "cancelled" && (
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              onClick={() => handleCancelBooking(b.id)}
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                          </div>
+                        </form>
+                      )}
                     </div>
                   ))
                 )}

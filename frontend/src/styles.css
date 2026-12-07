@@ -977,3 +977,27 @@ a {
   background: #dcfce7;
   border-color: #86efac;
 }
+
+/* Verified Reviews */
+.booking-block {
+  border-top: 1px solid #f3f4f6;
+}
+
+.reviewed-badge {
+  margin-top: 6px;
+  font-size: 0.84rem;
+  color: #166534;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  display: inline-block;
+}
+
+.review-form-inline {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}

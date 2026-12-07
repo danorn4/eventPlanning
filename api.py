@@ -135,6 +135,9 @@ class BoardItemCreate(BaseModel):
     image_url: Optional[str] = None
     note: Optional[str] = Field(default=None, max_length=300)
 
+class ReviewCreate(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    comment: Optional[str] = Field(default=None, max_length=1000)
 
 def generate_confirmation_code() -> str:
     alphabet = string.ascii_uppercase + string.digits
@@ -441,11 +444,13 @@ def get_event(event_id: int):
                 b.id, b.event_id, b.service_id, b.quantity, b.agreed_price,
                 b.status, b.confirmation_code, b.created_at,
                 s.name AS service_name, s.price_unit, s.base_price, s.is_add_on,
-                v.id AS vendor_id, v.name AS vendor_name, c.name AS category
+                v.id AS vendor_id, v.name AS vendor_name, c.name AS category,
+                r.id AS review_id, r.rating AS review_rating, r.comment AS review_comment
             FROM bookings b
             JOIN services s ON s.id = b.service_id
             JOIN vendors v ON v.id = s.vendor_id
             JOIN categories c ON c.id = v.category_id
+            LEFT JOIN reviews r ON r.booking_id = b.id
             WHERE b.event_id = %s
             ORDER BY b.created_at DESC, b.id DESC
             """,
@@ -688,6 +693,56 @@ def cancel_booking(booking_id: int):
         conn.commit()
     return row
 
+@app.post("/bookings/{booking_id}/review", status_code=201)
+def create_review(booking_id: int, body: ReviewCreate):
+    """Leave a verified review for a confirmed booking (one review per booking)."""
+    with app_pool.connection() as conn:
+        booking = conn.execute(
+            """
+            SELECT b.id, b.status, e.client_id, s.vendor_id
+            FROM bookings b
+            JOIN events e ON e.id = b.event_id
+            JOIN services s ON s.id = b.service_id
+            WHERE b.id = %s
+            """,
+            (booking_id,),
+        ).fetchone()
+
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        if booking["status"] != "confirmed":
+            raise HTTPException(
+                status_code=400,
+                detail="Only confirmed bookings can be reviewed.",
+            )
+
+        existing = conn.execute(
+            "SELECT id FROM reviews WHERE booking_id = %s",
+            (booking_id,),
+        ).fetchone()
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail="This booking has already been reviewed.",
+            )
+
+        review = conn.execute(
+            """
+            INSERT INTO reviews (client_id, vendor_id, booking_id, rating, comment)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, client_id, vendor_id, booking_id, rating, comment, created_at
+            """,
+            (
+                booking["client_id"],
+                booking["vendor_id"],
+                booking_id,
+                body.rating,
+                body.comment.strip() if body.comment else None,
+            ),
+        ).fetchone()
+        conn.commit()
+
+    return review
 
 @app.get("/boards")
 def list_boards(client_id: Optional[int] = Query(default=1, ge=1)):
