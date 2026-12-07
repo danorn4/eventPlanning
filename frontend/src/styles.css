@@ -957,3 +957,23 @@ a {
   color: #374151;
   font-style: italic;
 }
+
+.quick-event-form {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+
+.date-pill-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.date-pill-btn:hover {
+  background: #dcfce7;
+  border-color: #86efac;
+}

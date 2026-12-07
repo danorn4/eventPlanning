@@ -4,6 +4,7 @@ import {
   addBoardItem,
   addBooking,
   createBoard,
+  createEvent,
   getBoards,
   getEvent,
   getEvents,
@@ -60,6 +61,14 @@ export default function VendorDetailPage() {
   const [bookedServiceIds, setBookedServiceIds] = useState(new Set());
   const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
 
+  // Quick-create event state
+  const [showNewEventForm, setShowNewEventForm] = useState(false);
+  const [newEventName, setNewEventName] = useState("");
+  const [newEventDate, setNewEventDate] = useState("");
+  const [newEventCity, setNewEventCity] = useState("");
+  const [creatingEvent, setCreatingEvent] = useState(false);
+
+  // Save-to-board state
   const [boards, setBoards] = useState([]);
   const [showBoardPanel, setShowBoardPanel] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState("");
@@ -97,14 +106,14 @@ export default function VendorDetailPage() {
   }, [initialEventId, searchParams]);
 
   const selectedEvent = events.find((e) => String(e.id) === selectedEventId) || null;
-  const selectedEventDate = selectedEvent?.event_date || "";
+  const activeDate = showNewEventForm ? newEventDate : selectedEvent?.event_date || "";
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
 
-    getVendor(id, selectedEventDate)
+    getVendor(id, activeDate)
       .then((res) => {
         if (!cancelled) setData(res);
       })
@@ -118,10 +127,10 @@ export default function VendorDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, selectedEventDate]);
+  }, [id, activeDate]);
 
   useEffect(() => {
-    if (!selectedEventId) {
+    if (!selectedEventId || selectedEventId === "__new__") {
       setBookedServiceIds(new Set());
       return;
     }
@@ -142,9 +151,46 @@ export default function VendorDetailPage() {
     };
   }, [selectedEventId]);
 
+  function openQuickEventForm(prefillDate = "") {
+    setShowNewEventForm(true);
+    if (prefillDate) setNewEventDate(prefillDate);
+    if (!newEventCity && data?.vendor?.city) {
+      setNewEventCity(data.vendor.city);
+    }
+    if (!guests) setGuests("100");
+  }
+
+  async function handleQuickCreateEvent(e) {
+    e.preventDefault();
+    setCreatingEvent(true);
+    setNotice("");
+    try {
+      const created = await createEvent({
+        client_id: 1,
+        name: newEventName.trim(),
+        event_type: "other",
+        event_date: newEventDate,
+        city: newEventCity.trim() || data?.vendor?.city || "Provo",
+        guest_count: Number(guests) > 0 ? Number(guests) : 100,
+      });
+      setEvents((prev) => [created, ...prev]);
+      setSelectedEventId(String(created.id));
+      setGuests(String(created.guest_count));
+      setShowNewEventForm(false);
+      setNewEventName("");
+      setNewEventDate("");
+      setNotice(`Created "${created.name}" (${formatDateLabel(created.event_date)}). Click Book Service below to add it!`);
+    } catch (err) {
+      setNotice(`Could not create event: ${err.message}`);
+    } finally {
+      setCreatingEvent(false);
+    }
+  }
+
   async function handleBook(service) {
-    if (!selectedEventId) {
-      setNotice("Create an event on the Events tab first so we know where to add this service.");
+    if (!selectedEventId || selectedEventId === "__new__") {
+      openQuickEventForm();
+      setNotice("Create a quick event with your date first, then click Book Service.");
       return;
     }
     setBookingIdInFlight(service.id);
@@ -341,25 +387,29 @@ export default function VendorDetailPage() {
             <div className="section-header">
               <h2>Services & Pricing</h2>
               <div className="service-controls">
-                {events.length > 0 && (
-                  <label className="inline-guests">
-                    <span>Event:</span>
-                    <select
-                      value={selectedEventId}
-                      onChange={(e) => {
+                <label className="inline-guests">
+                  <span>Event:</span>
+                  <select
+                    value={showNewEventForm ? "__new__" : selectedEventId}
+                    onChange={(e) => {
+                      if (e.target.value === "__new__") {
+                        openQuickEventForm();
+                      } else {
+                        setShowNewEventForm(false);
                         setSelectedEventId(e.target.value);
                         const ev = events.find((x) => String(x.id) === e.target.value);
                         if (ev) setGuests(String(ev.guest_count));
-                      }}
-                    >
-                      {events.map((ev) => (
-                        <option key={ev.id} value={ev.id}>
-                          {ev.name} ({ev.guest_count} guests)
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                      }
+                    }}
+                  >
+                    {events.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.name} ({ev.guest_count} guests)
+                      </option>
+                    ))}
+                    <option value="__new__">+ New event / date...</option>
+                  </select>
+                </label>
                 <label className="inline-guests">
                   <span>Guests:</span>
                   <input
@@ -373,9 +423,57 @@ export default function VendorDetailPage() {
               </div>
             </div>
 
+            {showNewEventForm && (
+              <form className="quick-event-form" onSubmit={handleQuickCreateEvent}>
+                <div className="filter-grid">
+                  <label className="field">
+                    <span>Event Name</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Summer Reception"
+                      value={newEventName}
+                      onChange={(e) => setNewEventName(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Event Date</span>
+                    <input
+                      type="date"
+                      required
+                      value={newEventDate}
+                      onChange={(e) => setNewEventDate(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>City</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder={vendor.city}
+                      value={newEventCity}
+                      onChange={(e) => setNewEventCity(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="filter-footer">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setShowNewEventForm(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn-primary" disabled={creatingEvent}>
+                    {creatingEvent ? "Creating..." : "Create Event"}
+                  </button>
+                </div>
+              </form>
+            )}
+
             {mainServices.map((s) => {
               const warning = guestFitWarning(s, guestsNum);
-              const alreadyBooked = bookedServiceIds.has(s.id);
+              const alreadyBooked = !showNewEventForm && bookedServiceIds.has(s.id);
               return (
                 <div key={s.id} className="service-row">
                   <div>
@@ -411,7 +509,7 @@ export default function VendorDetailPage() {
               <>
                 <h3 className="subsection-title">Optional Add-ons</h3>
                 {addOnServices.map((s) => {
-                  const alreadyBooked = bookedServiceIds.has(s.id);
+                  const alreadyBooked = !showNewEventForm && bookedServiceIds.has(s.id);
                   return (
                     <div key={s.id} className="service-row service-addon">
                       <div>
@@ -466,7 +564,7 @@ export default function VendorDetailPage() {
           <section className="detail-section">
             <h2>Availability</h2>
 
-            {selectedEvent && checked_date_status && (
+            {activeDate && checked_date_status && (
               <div
                 className={`avail-card ${
                   checked_date_status === "available" ? "avail-ok" : "avail-no"
@@ -474,13 +572,14 @@ export default function VendorDetailPage() {
               >
                 <div className="avail-title">
                   {checked_date_status === "available"
-                    ? "✓ Available for your event"
+                    ? "✓ Available on this date"
                     : checked_date_status === "booked"
                     ? "✕ Already booked on this date"
                     : "Not listed for this date"}
                 </div>
                 <div className="avail-sub">
-                  {selectedEvent.name} · {formatDateLabel(selectedEvent.event_date)}
+                  {!showNewEventForm && selectedEvent ? `${selectedEvent.name} · ` : ""}
+                  {formatDateLabel(activeDate)}
                 </div>
               </div>
             )}
@@ -488,13 +587,22 @@ export default function VendorDetailPage() {
             <h3 className="subsection-title">
               {selectedEvent ? "Other Upcoming Open Dates" : "Next Open Dates"}
             </h3>
+            <p className="muted-text" style={{ marginBottom: 8 }}>
+              Click any date to start a new event on that day:
+            </p>
             {next_free_dates.length === 0 ? (
               <p className="muted-text">No open dates listed.</p>
             ) : (
               <ul className="date-list">
                 {next_free_dates.map((d) => (
-                  <li key={d} className="date-pill">
-                    {formatDateLabel(d)}
+                  <li key={d}>
+                    <button
+                      type="button"
+                      className="date-pill date-pill-btn"
+                      onClick={() => openQuickEventForm(d)}
+                    >
+                      {formatDateLabel(d)}
+                    </button>
                   </li>
                 ))}
               </ul>
