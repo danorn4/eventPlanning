@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { addBooking, getEvent, getEvents, getVendor } from "../api/client";
+import {
+  addBoardItem,
+  addBooking,
+  createBoard,
+  getBoards,
+  getEvent,
+  getEvents,
+  getVendor,
+} from "../api/client";
 
 function formatMoney(value) {
   return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
@@ -51,16 +59,28 @@ export default function VendorDetailPage() {
   const [selectedEventId, setSelectedEventId] = useState(initialEventId);
   const [bookedServiceIds, setBookedServiceIds] = useState(new Set());
   const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
+
+  const [boards, setBoards] = useState([]);
+  const [showBoardPanel, setShowBoardPanel] = useState(false);
+  const [selectedBoardId, setSelectedBoardId] = useState("");
+  const [newBoardName, setNewBoardName] = useState("");
+  const [boardNote, setBoardNote] = useState("");
+  const [savingBoard, setSavingBoard] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    getEvents(1)
-      .then((eventsRes) => {
+    Promise.all([getEvents(1).catch(() => []), getBoards(1).catch(() => [])]).then(
+      ([eventsRes, boardsRes]) => {
         if (cancelled) return;
         setEvents(eventsRes);
+        setBoards(boardsRes);
+        if (boardsRes.length > 0) {
+          setSelectedBoardId(String(boardsRes[0].id));
+        }
         if (eventsRes.length > 0) {
           const matched = eventsRes.find((e) => String(e.id) === initialEventId);
           const chosen = matched || eventsRes[0];
@@ -69,8 +89,8 @@ export default function VendorDetailPage() {
             setGuests(String(chosen.guest_count));
           }
         }
-      })
-      .catch(() => {});
+      }
+    );
     return () => {
       cancelled = true;
     };
@@ -144,6 +164,43 @@ export default function VendorDetailPage() {
     }
   }
 
+  async function handleSaveToBoard(e) {
+    e.preventDefault();
+    setSavingBoard(true);
+    setNotice("");
+    try {
+      let targetBoardId = selectedBoardId ? Number(selectedBoardId) : null;
+      let targetBoardName =
+        boards.find((b) => String(b.id) === selectedBoardId)?.name || "your board";
+
+      if (!targetBoardId) {
+        if (!newBoardName.trim()) {
+          setNotice("Enter a board name first.");
+          setSavingBoard(false);
+          return;
+        }
+        const created = await createBoard({ client_id: 1, name: newBoardName.trim() });
+        setBoards((prev) => [created, ...prev]);
+        setSelectedBoardId(String(created.id));
+        targetBoardId = created.id;
+        targetBoardName = created.name;
+        setNewBoardName("");
+      }
+
+      await addBoardItem(targetBoardId, {
+        vendor_id: Number(id),
+        note: boardNote.trim() || null,
+      });
+      setBoardNote("");
+      setShowBoardPanel(false);
+      setNotice(`Saved to board "${targetBoardName}"!`);
+    } catch (err) {
+      setNotice(`Could not save to board: ${err.message}`);
+    } finally {
+      setSavingBoard(false);
+    }
+  }
+
   if (loading && !data) {
     return (
       <main className="container">
@@ -175,13 +232,63 @@ export default function VendorDetailPage() {
         <button
           type="button"
           className="btn-secondary"
-          onClick={() =>
-            setNotice("Boards are coming next — you'll be able to save this vendor to any board.")
-          }
+          onClick={() => setShowBoardPanel((s) => !s)}
         >
-          + Save to Board
+          {showBoardPanel ? "Close" : "+ Save to Board"}
         </button>
       </div>
+
+      {showBoardPanel && (
+        <form className="filter-bar" onSubmit={handleSaveToBoard}>
+          <div className="filter-grid">
+            {boards.length > 0 ? (
+              <label className="field">
+                <span>Board</span>
+                <select
+                  value={selectedBoardId}
+                  onChange={(e) => setSelectedBoardId(e.target.value)}
+                >
+                  {boards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                  <option value="">+ Create new board...</option>
+                </select>
+              </label>
+            ) : null}
+
+            {(!selectedBoardId || boards.length === 0) && (
+              <label className="field">
+                <span>New Board Name</span>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Favorite Venues"
+                  value={newBoardName}
+                  onChange={(e) => setNewBoardName(e.target.value)}
+                />
+              </label>
+            )}
+
+            <label className="field field-wide">
+              <span>Note (optional)</span>
+              <input
+                type="text"
+                placeholder="e.g. Love their buffet pricing for 100 guests"
+                value={boardNote}
+                onChange={(e) => setBoardNote(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="filter-footer">
+            <span />
+            <button type="submit" className="btn-primary" disabled={savingBoard}>
+              {savingBoard ? "Saving..." : "Save Vendor"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {notice && (
         <div className="notice-box">
@@ -194,6 +301,11 @@ export default function VendorDetailPage() {
                 style={{ marginLeft: 8 }}
               >
                 View in Events →
+              </Link>
+            )}
+            {notice.startsWith("Saved to board") && (
+              <Link to="/boards" className="back-link" style={{ marginLeft: 8 }}>
+                View Boards →
               </Link>
             )}
           </span>

@@ -90,3 +90,39 @@ export function cancelBooking(bookingId) {
     method: "PATCH",
   });
 }
+
+export function getBoards(clientId = 1) {
+  return request(`/boards?client_id=${clientId}`);
+}
+
+export function createBoard(payload) {
+  return request("/boards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteBoard(boardId) {
+  return request(`/boards/${boardId}`, {
+    method: "DELETE",
+  });
+}
+
+export function getBoard(boardId) {
+  return request(`/boards/${boardId}`);
+}
+
+export function addBoardItem(boardId, payload) {
+  return request(`/boards/${boardId}/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteBoardItem(itemId) {
+  return request(`/board-items/${itemId}`, {
+    method: "DELETE",
+  });
+}

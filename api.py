@@ -123,6 +123,18 @@ class BookingCreate(BaseModel):
     service_id: int = Field(..., ge=1)
     quantity: int = Field(default=1, ge=1, le=100)
 
+class BoardCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    is_shared: bool = False
+    client_id: int = Field(default=1, ge=1)
+
+
+class BoardItemCreate(BaseModel):
+    vendor_id: int = Field(..., ge=1)
+    service_id: Optional[int] = Field(default=None, ge=1)
+    image_url: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=300)
+
 
 def generate_confirmation_code() -> str:
     alphabet = string.ascii_uppercase + string.digits
@@ -676,6 +688,137 @@ def cancel_booking(booking_id: int):
         conn.commit()
     return row
 
+
+@app.get("/boards")
+def list_boards(client_id: Optional[int] = Query(default=1, ge=1)):
+    with app_pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT b.id, b.client_id, b.name, b.is_shared, b.created_at,
+                   COUNT(bi.id) AS item_count
+            FROM boards b
+            LEFT JOIN board_items bi ON bi.board_id = b.id
+            WHERE b.client_id = %s
+            GROUP BY b.id
+            ORDER BY b.created_at DESC, b.id DESC
+            """,
+            (client_id,),
+        ).fetchall()
+    return rows
+
+
+@app.post("/boards", status_code=201)
+def create_board(body: BoardCreate):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO boards (client_id, name, is_shared)
+            VALUES (%s, %s, %s)
+            RETURNING id, client_id, name, is_shared, created_at
+            """,
+            (body.client_id, body.name.strip(), body.is_shared),
+        ).fetchone()
+        conn.commit()
+    row["item_count"] = 0
+    return row
+
+
+@app.delete("/boards/{board_id}")
+def delete_board(board_id: int):
+    with app_pool.connection() as conn:
+        conn.execute("DELETE FROM board_items WHERE board_id = %s", (board_id,))
+        row = conn.execute(
+            "DELETE FROM boards WHERE id = %s RETURNING id",
+            (board_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Board not found")
+        conn.commit()
+    return {"deleted": True, "id": board_id}
+
+
+@app.get("/boards/{board_id}")
+def get_board(board_id: int):
+    with app_pool.connection() as conn:
+        board = conn.execute(
+            "SELECT id, client_id, name, is_shared, created_at FROM boards WHERE id = %s",
+            (board_id,),
+        ).fetchone()
+        if not board:
+            raise HTTPException(status_code=404, detail="Board not found")
+
+        items = conn.execute(
+            """
+            SELECT bi.id, bi.board_id, bi.vendor_id, bi.service_id,
+                   bi.image_url, bi.note, bi.created_at,
+                   v.name AS vendor_name, v.city, v.county, v.description AS vendor_description,
+                   c.name AS category,
+                   vr.avg_rating, COALESCE(vr.review_count, 0) AS review_count,
+                   s.name AS service_name, s.base_price, s.price_unit
+            FROM board_items bi
+            JOIN vendors v ON v.id = bi.vendor_id
+            JOIN categories c ON c.id = v.category_id
+            LEFT JOIN vendor_ratings vr ON vr.vendor_id = v.id
+            LEFT JOIN services s ON s.id = bi.service_id
+            WHERE bi.board_id = %s
+            ORDER BY bi.created_at DESC, bi.id DESC
+            """,
+            (board_id,),
+        ).fetchall()
+
+    return {"board": board, "items": items}
+
+
+@app.post("/boards/{board_id}/items", status_code=201)
+def add_board_item(board_id: int, body: BoardItemCreate):
+    with app_pool.connection() as conn:
+        board = conn.execute("SELECT id FROM boards WHERE id = %s", (board_id,)).fetchone()
+        if not board:
+            raise HTTPException(status_code=404, detail="Board not found")
+
+        existing = conn.execute(
+            """
+            SELECT id FROM board_items
+            WHERE board_id = %s AND vendor_id = %s
+            LIMIT 1
+            """,
+            (board_id, body.vendor_id),
+        ).fetchone()
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail="This vendor is already saved to this board.",
+            )
+
+        item = conn.execute(
+            """
+            INSERT INTO board_items (board_id, vendor_id, service_id, image_url, note)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, board_id, vendor_id, service_id, image_url, note, created_at
+            """,
+            (
+                board_id,
+                body.vendor_id,
+                body.service_id,
+                body.image_url.strip() if body.image_url else None,
+                body.note.strip() if body.note else None,
+            ),
+        ).fetchone()
+        conn.commit()
+    return item
+
+
+@app.delete("/board-items/{item_id}")
+def delete_board_item(item_id: int):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            "DELETE FROM board_items WHERE id = %s RETURNING id",
+            (item_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Board item not found")
+        conn.commit()
+    return {"deleted": True, "id": item_id}
 
 @app.post("/ask")
 def ask_ai(body: AskRequest):
