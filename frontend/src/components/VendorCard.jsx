@@ -16,15 +16,17 @@ function formatPrice(vendor, guests) {
   return `From $${amount}`;
 }
 
-export default function VendorCard({ vendor, guests }) {
+export default function VendorCard({ vendor, guests, eventId }) {
   const ratingText =
     vendor.avg_rating != null
       ? `★ ${Number(vendor.avg_rating).toFixed(1)} (${vendor.review_count})`
       : "No reviews yet";
 
-  const detailUrl = guests
-    ? `/vendors/${vendor.id}?guests=${encodeURIComponent(guests)}`
-    : `/vendors/${vendor.id}`;
+  const params = new URLSearchParams();
+  if (guests) params.set("guests", String(guests));
+  if (eventId) params.set("eventId", String(eventId));
+  const qs = params.toString();
+  const detailUrl = `/vendors/${vendor.id}${qs ? `?${qs}` : ""}`;
 
   return (
     <Link to={detailUrl} className="vendor-card-link">

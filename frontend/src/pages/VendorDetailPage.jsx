@@ -44,10 +44,11 @@ function guestFitWarning(service, guestsNum) {
 export default function VendorDetailPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
+  const initialEventId = searchParams.get("eventId") || "";
   const [guests, setGuests] = useState(searchParams.get("guests") || "");
   const [data, setData] = useState(null);
   const [events, setEvents] = useState([]);
-  const [selectedEventId, setSelectedEventId] = useState("");
+  const [selectedEventId, setSelectedEventId] = useState(initialEventId);
   const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -55,20 +56,36 @@ export default function VendorDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
+    getEvents(1)
+      .then((eventsRes) => {
+        if (cancelled) return;
+        setEvents(eventsRes);
+        if (eventsRes.length > 0) {
+          const matched = eventsRes.find((e) => String(e.id) === initialEventId);
+          const chosen = matched || eventsRes[0];
+          setSelectedEventId(String(chosen.id));
+          if (!searchParams.get("guests")) {
+            setGuests(String(chosen.guest_count));
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [initialEventId, searchParams]);
+
+  const selectedEvent = events.find((e) => String(e.id) === selectedEventId) || null;
+  const selectedEventDate = selectedEvent?.event_date || "";
+
+  useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError("");
 
-    Promise.all([getVendor(id), getEvents(1).catch(() => [])])
-      .then(([vendorRes, eventsRes]) => {
-        if (cancelled) return;
-        setData(vendorRes);
-        setEvents(eventsRes);
-        if (eventsRes.length > 0) {
-          setSelectedEventId(String(eventsRes[0].id));
-          if (!searchParams.get("guests")) {
-            setGuests(String(eventsRes[0].guest_count));
-          }
-        }
+    getVendor(id, selectedEventDate)
+      .then((res) => {
+        if (!cancelled) setData(res);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -80,7 +97,7 @@ export default function VendorDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, searchParams]);
+  }, [id, selectedEventDate]);
 
   async function handleBook(service) {
     if (!selectedEventId) {
@@ -91,10 +108,9 @@ export default function VendorDetailPage() {
     setNotice("");
     try {
       const booking = await addBooking(Number(selectedEventId), service.id, 1);
-      const ev = events.find((e) => String(e.id) === selectedEventId);
       setNotice(
         `Added "${service.name}" (${formatMoney(booking.agreed_price)}) to ${
-          ev ? ev.name : "your event"
+          selectedEvent ? selectedEvent.name : "your event"
         }!`
       );
     } catch (err) {
@@ -104,7 +120,7 @@ export default function VendorDetailPage() {
     }
   }
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <main className="container">
         <div className="status-box">Loading vendor details...</div>
@@ -123,7 +139,7 @@ export default function VendorDetailPage() {
     );
   }
 
-  const { vendor, services, reviews, next_free_dates } = data;
+  const { vendor, services, reviews, next_free_dates, checked_date_status } = data;
   const guestsNum = Number(guests) > 0 ? Number(guests) : 0;
   const mainServices = services.filter((s) => !s.is_add_on);
   const addOnServices = services.filter((s) => s.is_add_on);
@@ -148,7 +164,11 @@ export default function VendorDetailPage() {
           <span>
             {notice}{" "}
             {notice.startsWith("Added") && (
-              <Link to="/events" className="back-link" style={{ marginLeft: 8 }}>
+              <Link
+                to={`/events?eventId=${selectedEventId}`}
+                className="back-link"
+                style={{ marginLeft: 8 }}
+              >
                 View in Events →
               </Link>
             )}
@@ -296,8 +316,30 @@ export default function VendorDetailPage() {
 
         <aside className="detail-sidebar">
           <section className="detail-section">
-            <h2>Next Open Dates</h2>
-            <p className="muted-text">Upcoming available Fri–Sun dates:</p>
+            <h2>Availability</h2>
+
+            {selectedEvent && checked_date_status && (
+              <div
+                className={`avail-card ${
+                  checked_date_status === "available" ? "avail-ok" : "avail-no"
+                }`}
+              >
+                <div className="avail-title">
+                  {checked_date_status === "available"
+                    ? "✓ Available for your event"
+                    : checked_date_status === "booked"
+                    ? "✕ Already booked on this date"
+                    : "Not listed for this date"}
+                </div>
+                <div className="avail-sub">
+                  {selectedEvent.name} · {formatDateLabel(selectedEvent.event_date)}
+                </div>
+              </div>
+            )}
+
+            <h3 className="subsection-title">
+              {selectedEvent ? "Other Upcoming Open Dates" : "Next Open Dates"}
+            </h3>
             {next_free_dates.length === 0 ? (
               <p className="muted-text">No open dates listed.</p>
             ) : (

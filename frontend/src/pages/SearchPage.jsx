@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { getCategories, getVendors } from "../api/client";
 import FilterBar from "../components/FilterBar";
 import VendorCard from "../components/VendorCard";
 
-const INITIAL_FILTERS = {
+const EMPTY_FILTERS = {
   q: "",
   category: "",
   city: "",
@@ -17,8 +18,17 @@ const INITIAL_FILTERS = {
 };
 
 export default function SearchPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const eventId = searchParams.get("eventId") || "";
+  const eventName = searchParams.get("eventName") || "";
+
   const [categories, setCategories] = useState([]);
-  const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [filters, setFilters] = useState(() => ({
+    ...EMPTY_FILTERS,
+    guests: searchParams.get("guests") || "",
+    date: searchParams.get("date") || "",
+    max_price: searchParams.get("max_price") || "",
+  }));
   const [data, setData] = useState({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -34,7 +44,6 @@ export default function SearchPage() {
     setLoading(true);
     setError("");
 
-    // Short debounce so typing in Search/City doesn't fire a request on every keystroke
     const timer = setTimeout(() => {
       getVendors(filters)
         .then((res) => {
@@ -54,6 +63,11 @@ export default function SearchPage() {
     };
   }, [filters]);
 
+  function handleReset() {
+    setFilters(EMPTY_FILTERS);
+    setSearchParams({});
+  }
+
   const page = Math.floor(filters.offset / filters.limit) + 1;
   const totalPages = Math.max(1, Math.ceil(data.total / filters.limit));
 
@@ -64,11 +78,25 @@ export default function SearchPage() {
         <p>Search DJs, venues, photographers, caterers, florists, and more.</p>
       </section>
 
+      {eventId && (
+        <div className="notice-box">
+          <span>
+            Finding vendors for <strong>{eventName || `Event #${eventId}`}</strong>
+            {filters.date ? ` · ${filters.date}` : ""}
+            {filters.guests ? ` · ${filters.guests} guests` : ""}
+            {filters.max_price ? ` · up to $${Number(filters.max_price).toLocaleString()}` : ""}
+          </span>
+          <Link to="/events" className="back-link">
+            ← Back to Events
+          </Link>
+        </div>
+      )}
+
       <FilterBar
         categories={categories}
         filters={filters}
         onChange={setFilters}
-        onReset={() => setFilters(INITIAL_FILTERS)}
+        onReset={handleReset}
       />
 
       {error && (
@@ -95,7 +123,12 @@ export default function SearchPage() {
 
       <section className="vendor-grid">
         {data.items.map((vendor) => (
-          <VendorCard key={vendor.id} vendor={vendor} guests={filters.guests} />
+          <VendorCard
+            key={vendor.id}
+            vendor={vendor}
+            guests={filters.guests}
+            eventId={eventId}
+          />
         ))}
       </section>
 

@@ -24,8 +24,9 @@ export function getVendors(filters = {}) {
   return request(`/vendors${qs ? `?${qs}` : ""}`);
 }
 
-export function getVendor(id) {
-  return request(`/vendors/${id}`);
+export function getVendor(id, eventDate = "") {
+  const qs = eventDate ? `?date=${encodeURIComponent(eventDate)}` : "";
+  return request(`/vendors/${id}${qs}`);
 }
 
 export function askAI(question, strategy = "single_domain", useNotes = true) {
@@ -49,6 +50,20 @@ export function createEvent(payload) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export function updateEvent(eventId, payload) {
+  return request(`/events/${eventId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteEvent(eventId) {
+  return request(`/events/${eventId}`, {
+    method: "DELETE",
   });
 }
 

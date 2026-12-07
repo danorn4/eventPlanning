@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { cancelBooking, createEvent, getEvent, getEvents } from "../api/client";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  cancelBooking,
+  createEvent,
+  deleteEvent,
+  getEvent,
+  getEvents,
+  updateEvent,
+} from "../api/client";
 
 const DEMO_CLIENT_ID = 1;
 
@@ -19,11 +26,27 @@ function formatMoney(value) {
   return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 }
 
+function buildFindVendorsUrl(ev) {
+  const params = new URLSearchParams();
+  params.set("eventId", String(ev.id));
+  params.set("eventName", ev.name);
+  if (ev.guest_count) params.set("guests", String(ev.guest_count));
+  if (ev.event_date) params.set("date", ev.event_date);
+  if (ev.budget_remaining != null && Number(ev.budget_remaining) > 0) {
+    params.set("max_price", String(Math.floor(Number(ev.budget_remaining))));
+  }
+  return `/?${params.toString()}`;
+}
+
 export default function EventsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlEventId = searchParams.get("eventId");
+
   const [events, setEvents] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(urlEventId ? Number(urlEventId) : null);
   const [selectedDetail, setSelectedDetail] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(INITIAL_FORM);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -33,7 +56,14 @@ export default function EventsPage() {
     try {
       const list = await getEvents(DEMO_CLIENT_ID);
       setEvents(list);
-      const targetId = selectAfterLoad ?? selectedId ?? (list[0]?.id ?? null);
+
+      const requestedId =
+        selectAfterLoad ??
+        selectedId ??
+        (urlEventId ? Number(urlEventId) : null);
+      const exists = list.some((e) => e.id === requestedId);
+      const targetId = exists ? requestedId : (list[0]?.id ?? null);
+
       setSelectedId(targetId);
       if (targetId) {
         const detail = await getEvent(targetId);
@@ -49,11 +79,12 @@ export default function EventsPage() {
   }
 
   useEffect(() => {
-    loadEvents();
-  }, []);
+    loadEvents(urlEventId ? Number(urlEventId) : null);
+  }, [urlEventId]);
 
   async function handleSelectEvent(id) {
     setSelectedId(id);
+    setSearchParams({ eventId: String(id) });
     setError("");
     try {
       const detail = await getEvent(id);
@@ -63,28 +94,69 @@ export default function EventsPage() {
     }
   }
 
-  async function handleCreateEvent(e) {
+  function openNewForm() {
+    setEditingId(null);
+    setForm(INITIAL_FORM);
+    setShowForm((s) => !s);
+  }
+
+  function openEditForm(ev) {
+    setEditingId(ev.id);
+    setForm({
+      name: ev.name || "",
+      event_type: ev.event_type || "wedding",
+      event_date: ev.event_date || "",
+      city: ev.city || "",
+      guest_count: ev.guest_count || 100,
+      budget: ev.budget ?? "",
+      notes: ev.notes || "",
+    });
+    setShowForm(true);
+  }
+
+  async function handleSaveEvent(e) {
     e.preventDefault();
     setSaving(true);
     setError("");
+    const payload = {
+      name: form.name,
+      event_type: form.event_type,
+      event_date: form.event_date,
+      city: form.city,
+      guest_count: Number(form.guest_count),
+      budget: form.budget === "" ? null : Number(form.budget),
+      notes: form.notes || null,
+    };
+
     try {
-      const created = await createEvent({
-        client_id: DEMO_CLIENT_ID,
-        name: form.name,
-        event_type: form.event_type,
-        event_date: form.event_date,
-        city: form.city,
-        guest_count: Number(form.guest_count),
-        budget: form.budget === "" ? null : Number(form.budget),
-        notes: form.notes || null,
-      });
+      let saved;
+      if (editingId) {
+        saved = await updateEvent(editingId, payload);
+      } else {
+        saved = await createEvent({ ...payload, client_id: DEMO_CLIENT_ID });
+      }
       setForm(INITIAL_FORM);
+      setEditingId(null);
       setShowForm(false);
-      await loadEvents(created.id);
+      setSearchParams({ eventId: String(saved.id) });
+      await loadEvents(saved.id);
     } catch (err) {
       setError(err.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDeleteEvent(ev) {
+    if (!window.confirm(`Delete "${ev.name}" and all its bookings?`)) return;
+    setError("");
+    try {
+      await deleteEvent(ev.id);
+      setSearchParams({});
+      setSelectedId(null);
+      await loadEvents(null);
+    } catch (err) {
+      setError(err.message);
     }
   }
 
@@ -107,20 +179,18 @@ export default function EventsPage() {
             Plan your events, track bookings, and watch your running total against your budget.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => setShowForm((s) => !s)}
-        >
-          {showForm ? "Close Form" : "+ New Event"}
+        <button type="button" className="btn-primary" onClick={openNewForm}>
+          {showForm && !editingId ? "Close Form" : "+ New Event"}
         </button>
       </div>
 
       {error && <div className="status-box status-error">{error}</div>}
 
       {showForm && (
-        <form className="filter-bar" onSubmit={handleCreateEvent}>
-          <h2 style={{ margin: "0 0 14px", fontSize: "1.1rem" }}>Create a New Event</h2>
+        <form className="filter-bar" onSubmit={handleSaveEvent}>
+          <h2 style={{ margin: "0 0 14px", fontSize: "1.1rem" }}>
+            {editingId ? "Edit Event" : "Create a New Event"}
+          </h2>
           <div className="filter-grid">
             <label className="field field-wide">
               <span>Event Name</span>
@@ -193,9 +263,18 @@ export default function EventsPage() {
           </div>
 
           <div className="filter-footer">
-            <span />
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                setShowForm(false);
+                setEditingId(null);
+              }}
+            >
+              Cancel
+            </button>
             <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "Creating..." : "Create Event"}
+              {saving ? "Saving..." : editingId ? "Save Changes" : "Create Event"}
             </button>
           </div>
         </form>
@@ -258,12 +337,28 @@ export default function EventsPage() {
                       {selectedDetail.event.guest_count} guests
                     </p>
                   </div>
-                  <Link
-                    to={`/?guests=${selectedDetail.event.guest_count}`}
-                    className="btn-secondary"
-                  >
-                    + Find Vendors
-                  </Link>
+                  <div className="service-controls">
+                    <Link
+                      to={buildFindVendorsUrl(selectedDetail.event)}
+                      className="btn-primary"
+                    >
+                      + Find Vendors
+                    </Link>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => openEditForm(selectedDetail.event)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      onClick={() => handleDeleteEvent(selectedDetail.event)}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
 
                 <div className="budget-summary-grid">
@@ -297,8 +392,8 @@ export default function EventsPage() {
 
                 {selectedDetail.bookings.length === 0 ? (
                   <p className="muted-text">
-                    No services added yet. Browse vendors and click <strong>Book Service</strong> to
-                    add one here.
+                    No services added yet. Click <strong>+ Find Vendors</strong> to browse matching
+                    vendors.
                   </p>
                 ) : (
                   selectedDetail.bookings.map((b) => (
@@ -312,7 +407,10 @@ export default function EventsPage() {
                           <span className={`status-pill status-${b.status}`}>{b.status}</span>
                         </div>
                         <p className="service-desc">
-                          <Link to={`/vendors/${b.vendor_id}`} className="back-link">
+                          <Link
+                            to={`/vendors/${b.vendor_id}?eventId=${selectedDetail.event.id}`}
+                            className="back-link"
+                          >
                             {b.vendor_name}
                           </Link>{" "}
                           · {b.category}

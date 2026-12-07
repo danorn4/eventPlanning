@@ -106,6 +106,17 @@ class EventCreate(BaseModel):
     client_id: int = Field(default=1, ge=1)
 
 
+class EventUpdate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    event_type: Literal["wedding", "birthday", "corporate", "anniversary", "graduation", "other"] = "wedding"
+    event_date: date
+    city: str = Field(..., min_length=2, max_length=80)
+    county: Optional[str] = None
+    guest_count: int = Field(..., ge=1, le=5000)
+    budget: Optional[float] = Field(default=None, ge=0)
+    notes: Optional[str] = None
+
+
 class BookingCreate(BaseModel):
     service_id: int = Field(..., ge=1)
     quantity: int = Field(default=1, ge=1, le=100)
@@ -244,7 +255,10 @@ def list_vendors(
 
 
 @app.get("/vendors/{vendor_id}")
-def get_vendor(vendor_id: int):
+def get_vendor(
+    vendor_id: int,
+    event_date: Optional[date] = Query(default=None, alias="date"),
+):
     with pool.connection() as conn:
         vendor = conn.execute(
             """
@@ -298,11 +312,26 @@ def get_vendor(vendor_id: int):
             (vendor_id,),
         ).fetchall()
 
+        checked_date_status = None
+        if event_date is not None:
+            avail = conn.execute(
+                "SELECT is_booked FROM availability WHERE vendor_id = %s AND date = %s",
+                (vendor_id, event_date),
+            ).fetchone()
+            if avail is None:
+                checked_date_status = "unavailable"
+            elif avail["is_booked"]:
+                checked_date_status = "booked"
+            else:
+                checked_date_status = "available"
+
     return {
         "vendor": vendor,
         "services": services,
         "reviews": reviews,
         "next_free_dates": [r["date"] for r in free_dates],
+        "checked_date": event_date,
+        "checked_date_status": checked_date_status,
     }
 
 
@@ -405,6 +434,67 @@ def get_event(event_id: int):
         ).fetchall()
 
     return {"event": event, "bookings": bookings}
+
+
+@app.patch("/events/{event_id}")
+def update_event(event_id: int, body: EventUpdate):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE events
+            SET name = %s,
+                event_type = %s,
+                event_date = %s,
+                city = %s,
+                county = %s,
+                guest_count = %s,
+                budget = %s,
+                notes = %s
+            WHERE id = %s
+            RETURNING id
+            """,
+            (
+                body.name.strip(),
+                body.event_type,
+                body.event_date,
+                body.city.strip(),
+                body.county.strip() if body.county else None,
+                body.guest_count,
+                body.budget,
+                body.notes.strip() if body.notes else None,
+                event_id,
+            ),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Event not found")
+        conn.commit()
+
+        updated = conn.execute(
+            """
+            SELECT
+                e.id, e.client_id, e.name, e.event_type, e.event_date,
+                e.city, e.county, e.guest_count, e.budget, e.status, e.notes,
+                s.total_cost, s.budget_remaining, s.within_budget
+            FROM events e
+            JOIN event_budget_summary s ON s.event_id = e.id
+            WHERE e.id = %s
+            """,
+            (event_id,),
+        ).fetchone()
+    return updated
+
+
+@app.delete("/events/{event_id}")
+def delete_event(event_id: int):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            "DELETE FROM events WHERE id = %s RETURNING id",
+            (event_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Event not found")
+        conn.commit()
+    return {"deleted": True, "id": event_id}
 
 
 @app.post("/events/{event_id}/bookings", status_code=201)
