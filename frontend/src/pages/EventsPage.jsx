@@ -1,0 +1,349 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { cancelBooking, createEvent, getEvent, getEvents } from "../api/client";
+
+const DEMO_CLIENT_ID = 1;
+
+const INITIAL_FORM = {
+  name: "",
+  event_type: "wedding",
+  event_date: "",
+  city: "",
+  guest_count: 100,
+  budget: "",
+  notes: "",
+};
+
+function formatMoney(value) {
+  if (value == null) return "—";
+  return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+}
+
+export default function EventsPage() {
+  const [events, setEvents] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function loadEvents(selectAfterLoad = null) {
+    try {
+      const list = await getEvents(DEMO_CLIENT_ID);
+      setEvents(list);
+      const targetId = selectAfterLoad ?? selectedId ?? (list[0]?.id ?? null);
+      setSelectedId(targetId);
+      if (targetId) {
+        const detail = await getEvent(targetId);
+        setSelectedDetail(detail);
+      } else {
+        setSelectedDetail(null);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadEvents();
+  }, []);
+
+  async function handleSelectEvent(id) {
+    setSelectedId(id);
+    setError("");
+    try {
+      const detail = await getEvent(id);
+      setSelectedDetail(detail);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleCreateEvent(e) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const created = await createEvent({
+        client_id: DEMO_CLIENT_ID,
+        name: form.name,
+        event_type: form.event_type,
+        event_date: form.event_date,
+        city: form.city,
+        guest_count: Number(form.guest_count),
+        budget: form.budget === "" ? null : Number(form.budget),
+        notes: form.notes || null,
+      });
+      setForm(INITIAL_FORM);
+      setShowForm(false);
+      await loadEvents(created.id);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCancelBooking(bookingId) {
+    setError("");
+    try {
+      await cancelBooking(bookingId);
+      await loadEvents(selectedId);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <main className="container">
+      <div className="section-header" style={{ marginBottom: 20 }}>
+        <div className="hero">
+          <h1>My Events & Budget</h1>
+          <p style={{ marginBottom: 0 }}>
+            Plan your events, track bookings, and watch your running total against your budget.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => setShowForm((s) => !s)}
+        >
+          {showForm ? "Close Form" : "+ New Event"}
+        </button>
+      </div>
+
+      {error && <div className="status-box status-error">{error}</div>}
+
+      {showForm && (
+        <form className="filter-bar" onSubmit={handleCreateEvent}>
+          <h2 style={{ margin: "0 0 14px", fontSize: "1.1rem" }}>Create a New Event</h2>
+          <div className="filter-grid">
+            <label className="field field-wide">
+              <span>Event Name</span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Summer Garden Wedding"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </label>
+
+            <label className="field">
+              <span>Type</span>
+              <select
+                value={form.event_type}
+                onChange={(e) => setForm({ ...form, event_type: e.target.value })}
+              >
+                <option value="wedding">Wedding</option>
+                <option value="birthday">Birthday</option>
+                <option value="corporate">Corporate</option>
+                <option value="anniversary">Anniversary</option>
+                <option value="graduation">Graduation</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Event Date</span>
+              <input
+                type="date"
+                required
+                value={form.event_date}
+                onChange={(e) => setForm({ ...form, event_date: e.target.value })}
+              />
+            </label>
+
+            <label className="field">
+              <span>City</span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Provo"
+                value={form.city}
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+              />
+            </label>
+
+            <label className="field">
+              <span>Guest Count</span>
+              <input
+                type="number"
+                min="1"
+                required
+                value={form.guest_count}
+                onChange={(e) => setForm({ ...form, guest_count: e.target.value })}
+              />
+            </label>
+
+            <label className="field">
+              <span>Budget ($)</span>
+              <input
+                type="number"
+                min="0"
+                placeholder="e.g. 10000"
+                value={form.budget}
+                onChange={(e) => setForm({ ...form, budget: e.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="filter-footer">
+            <span />
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? "Creating..." : "Create Event"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {loading ? (
+        <div className="status-box">Loading events...</div>
+      ) : events.length === 0 ? (
+        <div className="status-box">
+          No events yet. Click <strong>+ New Event</strong> to start planning!
+        </div>
+      ) : (
+        <div className="events-layout">
+          <section className="events-list">
+            {events.map((ev) => {
+              const pct =
+                ev.budget && ev.budget > 0
+                  ? Math.min(100, Math.round((ev.total_cost / ev.budget) * 100))
+                  : 0;
+              return (
+                <button
+                  key={ev.id}
+                  type="button"
+                  className={`event-card ${ev.id === selectedId ? "selected" : ""}`}
+                  onClick={() => handleSelectEvent(ev.id)}
+                >
+                  <div className="card-top">
+                    <span className="badge">{ev.event_type}</span>
+                    <span className="status-pill">{ev.status}</span>
+                  </div>
+                  <h3 className="vendor-name">{ev.name}</h3>
+                  <p className="vendor-location">
+                    {ev.event_date} · {ev.city} · {ev.guest_count} guests
+                  </p>
+                  <div className="budget-row">
+                    <span>Spent: {formatMoney(ev.total_cost)}</span>
+                    <span>Budget: {formatMoney(ev.budget)}</span>
+                  </div>
+                  {ev.budget != null && (
+                    <div className="budget-bar">
+                      <div
+                        className={`budget-fill ${ev.within_budget ? "" : "over"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </section>
+
+          <section className="detail-section">
+            {selectedDetail ? (
+              <>
+                <div className="section-header">
+                  <div>
+                    <h2>{selectedDetail.event.name}</h2>
+                    <p className="vendor-location">
+                      {selectedDetail.event.event_date} · {selectedDetail.event.city} ·{" "}
+                      {selectedDetail.event.guest_count} guests
+                    </p>
+                  </div>
+                  <Link
+                    to={`/?guests=${selectedDetail.event.guest_count}`}
+                    className="btn-secondary"
+                  >
+                    + Find Vendors
+                  </Link>
+                </div>
+
+                <div className="budget-summary-grid">
+                  <div className="stat-box">
+                    <span className="stat-label">Total Cost</span>
+                    <span className="stat-value">
+                      {formatMoney(selectedDetail.event.total_cost)}
+                    </span>
+                  </div>
+                  <div className="stat-box">
+                    <span className="stat-label">Budget</span>
+                    <span className="stat-value">
+                      {formatMoney(selectedDetail.event.budget)}
+                    </span>
+                  </div>
+                  <div className="stat-box">
+                    <span className="stat-label">Remaining</span>
+                    <span
+                      className={`stat-value ${
+                        selectedDetail.event.within_budget ? "text-ok" : "text-over"
+                      }`}
+                    >
+                      {formatMoney(selectedDetail.event.budget_remaining)}
+                    </span>
+                  </div>
+                </div>
+
+                <h3 className="subsection-title" style={{ marginTop: 22 }}>
+                  Booked Services ({selectedDetail.bookings.length})
+                </h3>
+
+                {selectedDetail.bookings.length === 0 ? (
+                  <p className="muted-text">
+                    No services added yet. Browse vendors and click <strong>Book Service</strong> to
+                    add one here.
+                  </p>
+                ) : (
+                  selectedDetail.bookings.map((b) => (
+                    <div
+                      key={b.id}
+                      className={`service-row ${b.status === "cancelled" ? "booking-cancelled" : ""}`}
+                    >
+                      <div>
+                        <div className="service-title">
+                          {b.service_name}{" "}
+                          <span className={`status-pill status-${b.status}`}>{b.status}</span>
+                        </div>
+                        <p className="service-desc">
+                          <Link to={`/vendors/${b.vendor_id}`} className="back-link">
+                            {b.vendor_name}
+                          </Link>{" "}
+                          · {b.category}
+                          {b.quantity > 1 ? ` · Qty: ${b.quantity}` : ""}
+                        </p>
+                        {b.confirmation_code && (
+                          <div className="service-meta">Confirmation: {b.confirmation_code}</div>
+                        )}
+                      </div>
+                      <div className="service-action">
+                        <div className="price">{formatMoney(b.agreed_price)}</div>
+                        {b.status !== "cancelled" && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => handleCancelBooking(b.id)}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </>
+            ) : (
+              <p className="muted-text">Select an event on the left to see its bookings.</p>
+            )}
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}

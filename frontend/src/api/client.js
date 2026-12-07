@@ -1,7 +1,7 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
-async function request(path) {
-  const res = await fetch(`${API_BASE}${path}`);
+async function request(path, options = {}) {
+  const res = await fetch(`${API_BASE}${path}`, options);
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`API error ${res.status}: ${text || res.statusText}`);
@@ -26,4 +26,46 @@ export function getVendors(filters = {}) {
 
 export function getVendor(id) {
   return request(`/vendors/${id}`);
+}
+
+export function askAI(question, strategy = "single_domain", useNotes = true) {
+  return request("/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      question,
+      strategy,
+      use_notes: useNotes,
+    }),
+  });
+}
+
+export function getEvents(clientId = 1) {
+  return request(`/events?client_id=${clientId}`);
+}
+
+export function createEvent(payload) {
+  return request("/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getEvent(eventId) {
+  return request(`/events/${eventId}`);
+}
+
+export function addBooking(eventId, serviceId, quantity = 1) {
+  return request(`/events/${eventId}/bookings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ service_id: serviceId, quantity }),
+  });
+}
+
+export function cancelBooking(bookingId) {
+  return request(`/bookings/${bookingId}/cancel`, {
+    method: "PATCH",
+  });
 }

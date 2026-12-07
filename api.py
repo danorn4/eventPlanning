@@ -1,9 +1,9 @@
-"""FastAPI backend for the Event Services Marketplace (read-only endpoints + AI Q&A).
+"""FastAPI backend for the Event Services Marketplace.
 
 Run locally:
     uvicorn api:app --reload
 
-Needs in .env: DATABASE_URL_READONLY, OPENAI_API_KEY, OPENAI_MODEL
+Needs in .env: DATABASE_URL_READONLY, DATABASE_URL_APP, OPENAI_API_KEY, OPENAI_MODEL
 Optional in .env: CORS_ORIGINS (comma-separated, defaults to localhost:5173 and localhost:3000)
 """
 from contextlib import asynccontextmanager
@@ -24,6 +24,7 @@ import nl_query as nlq
 load_dotenv()
 
 READONLY_URL = os.getenv("DATABASE_URL_READONLY")
+APP_URL = os.getenv("DATABASE_URL_APP")
 CORS_ORIGINS = [
     o.strip()
     for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
@@ -31,16 +32,19 @@ CORS_ORIGINS = [
 ]
 
 pool: Optional[ConnectionPool] = None
+app_pool: Optional[ConnectionPool] = None
 openai_client: Optional[OpenAI] = None
 cached_schema: Optional[str] = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Open the DB connection pool on startup and close it cleanly on shutdown."""
-    global pool, openai_client, cached_schema
+    """Open DB connection pools on startup and close them cleanly on shutdown."""
+    global pool, app_pool, openai_client, cached_schema
     if not READONLY_URL:
         raise RuntimeError("Missing DATABASE_URL_READONLY in .env")
+    if not APP_URL:
+        raise RuntimeError("Missing DATABASE_URL_APP in .env")
 
     pool = ConnectionPool(
         conninfo=READONLY_URL,
@@ -50,6 +54,15 @@ async def lifespan(app: FastAPI):
         open=False,
     )
     pool.open()
+
+    app_pool = ConnectionPool(
+        conninfo=APP_URL,
+        min_size=1,
+        max_size=5,
+        kwargs={"row_factory": dict_row},
+        open=False,
+    )
+    app_pool.open()
 
     with pool.connection() as conn:
         cached_schema = nlq.get_schema_text(conn)
@@ -61,6 +74,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         pool.close()
+        app_pool.close()
 
 
 app = FastAPI(title="Event Services Marketplace API", lifespan=lifespan)
@@ -80,9 +94,28 @@ class AskRequest(BaseModel):
     use_notes: bool = True
 
 
+class EventCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    event_type: Literal["wedding", "birthday", "corporate", "anniversary", "graduation", "other"] = "wedding"
+    event_date: date
+    city: str = Field(..., min_length=2, max_length=80)
+    county: Optional[str] = None
+    guest_count: int = Field(..., ge=1, le=5000)
+    budget: Optional[float] = Field(default=None, ge=0)
+    notes: Optional[str] = None
+    client_id: int = Field(default=1, ge=1)
+
+
+class BookingCreate(BaseModel):
+    service_id: int = Field(..., ge=1)
+    quantity: int = Field(default=1, ge=1, le=100)
+
+
 @app.get("/health")
 def health():
     with pool.connection() as conn:
+        conn.execute("SELECT 1").fetchone()
+    with app_pool.connection() as conn:
         conn.execute("SELECT 1").fetchone()
     return {"status": "ok"}
 
@@ -108,11 +141,7 @@ def list_vendors(
     limit: int = Query(default=12, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
 ):
-    """Search and filter vendors.
-
-    'starting_price' is the cheapest main (non-add-on) service that fits `guests`,
-    with per_person prices multiplied by `guests` when `guests` is provided.
-    """
+    """Search and filter vendors."""
     params = {
         "category": category,
         "city": city,
@@ -275,6 +304,163 @@ def get_vendor(vendor_id: int):
         "reviews": reviews,
         "next_free_dates": [r["date"] for r in free_dates],
     }
+
+
+@app.get("/events")
+def list_events(client_id: Optional[int] = Query(default=None, ge=1)):
+    """List events along with their live budget summary."""
+    where_sql = "WHERE e.client_id = %s" if client_id is not None else ""
+    params = (client_id,) if client_id is not None else ()
+
+    with app_pool.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                e.id, e.client_id, e.name, e.event_type, e.event_date,
+                e.city, e.county, e.guest_count, e.budget, e.status, e.notes,
+                s.total_cost, s.budget_remaining, s.within_budget
+            FROM events e
+            JOIN event_budget_summary s ON s.event_id = e.id
+            {where_sql}
+            ORDER BY e.event_date ASC, e.id DESC
+            """,
+            params,
+        ).fetchall()
+    return rows
+
+
+@app.post("/events", status_code=201)
+def create_event(body: EventCreate):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO events (client_id, name, event_type, event_date, city, county, guest_count, budget, notes)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                body.client_id,
+                body.name.strip(),
+                body.event_type,
+                body.event_date,
+                body.city.strip(),
+                body.county.strip() if body.county else None,
+                body.guest_count,
+                body.budget,
+                body.notes.strip() if body.notes else None,
+            ),
+        ).fetchone()
+        conn.commit()
+        event_id = row["id"]
+
+        created = conn.execute(
+            """
+            SELECT
+                e.id, e.client_id, e.name, e.event_type, e.event_date,
+                e.city, e.county, e.guest_count, e.budget, e.status, e.notes,
+                s.total_cost, s.budget_remaining, s.within_budget
+            FROM events e
+            JOIN event_budget_summary s ON s.event_id = e.id
+            WHERE e.id = %s
+            """,
+            (event_id,),
+        ).fetchone()
+    return created
+
+
+@app.get("/events/{event_id}")
+def get_event(event_id: int):
+    with app_pool.connection() as conn:
+        event = conn.execute(
+            """
+            SELECT
+                e.id, e.client_id, e.name, e.event_type, e.event_date,
+                e.city, e.county, e.guest_count, e.budget, e.status, e.notes,
+                s.total_cost, s.budget_remaining, s.within_budget
+            FROM events e
+            JOIN event_budget_summary s ON s.event_id = e.id
+            WHERE e.id = %s
+            """,
+            (event_id,),
+        ).fetchone()
+
+        if not event:
+            raise HTTPException(status_code=404, detail="Event not found")
+
+        bookings = conn.execute(
+            """
+            SELECT
+                b.id, b.event_id, b.service_id, b.quantity, b.agreed_price,
+                b.status, b.confirmation_code, b.created_at,
+                s.name AS service_name, s.price_unit, s.base_price, s.is_add_on,
+                v.id AS vendor_id, v.name AS vendor_name, c.name AS category
+            FROM bookings b
+            JOIN services s ON s.id = b.service_id
+            JOIN vendors v ON v.id = s.vendor_id
+            JOIN categories c ON c.id = v.category_id
+            WHERE b.event_id = %s
+            ORDER BY b.created_at DESC, b.id DESC
+            """,
+            (event_id,),
+        ).fetchall()
+
+    return {"event": event, "bookings": bookings}
+
+
+@app.post("/events/{event_id}/bookings", status_code=201)
+def add_booking(event_id: int, body: BookingCreate):
+    """Add a service to an event and compute agreed_price from price_unit."""
+    with app_pool.connection() as conn:
+        event = conn.execute(
+            "SELECT id, guest_count FROM events WHERE id = %s",
+            (event_id,),
+        ).fetchone()
+        if not event:
+            raise HTTPException(status_code=404, detail="Event not found")
+
+        service = conn.execute(
+            "SELECT id, base_price, price_unit FROM services WHERE id = %s",
+            (body.service_id,),
+        ).fetchone()
+        if not service:
+            raise HTTPException(status_code=404, detail="Service not found")
+
+        if service["price_unit"] == "per_person":
+            qty = 1
+            agreed_price = float(service["base_price"]) * event["guest_count"]
+        else:
+            qty = body.quantity
+            agreed_price = float(service["base_price"]) * qty
+
+        booking = conn.execute(
+            """
+            INSERT INTO bookings (event_id, service_id, quantity, agreed_price, status)
+            VALUES (%s, %s, %s, %s, 'pending')
+            RETURNING id, event_id, service_id, quantity, agreed_price, status, confirmation_code, created_at
+            """,
+            (event_id, service["id"], qty, round(agreed_price, 2)),
+        ).fetchone()
+        conn.commit()
+
+    return booking
+
+
+@app.patch("/bookings/{booking_id}/cancel")
+def cancel_booking(booking_id: int):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE bookings
+            SET status = 'cancelled'
+            WHERE id = %s
+            RETURNING id, event_id, status
+            """,
+            (booking_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        conn.commit()
+    return row
 
 
 @app.post("/ask")

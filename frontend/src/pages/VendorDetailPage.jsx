@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { getVendor } from "../api/client";
+import { addBooking, getEvents, getVendor } from "../api/client";
 
 function formatMoney(value) {
   return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 }
 
 function formatDateLabel(isoDate) {
-  // Parse YYYY-MM-DD as local date so timezone offsets don't shift it back a day
   const [y, m, d] = isoDate.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("en-US", {
     weekday: "short",
@@ -47,6 +46,9 @@ export default function VendorDetailPage() {
   const [searchParams] = useSearchParams();
   const [guests, setGuests] = useState(searchParams.get("guests") || "");
   const [data, setData] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [selectedEventId, setSelectedEventId] = useState("");
+  const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -56,9 +58,17 @@ export default function VendorDetailPage() {
     setLoading(true);
     setError("");
 
-    getVendor(id)
-      .then((res) => {
-        if (!cancelled) setData(res);
+    Promise.all([getVendor(id), getEvents(1).catch(() => [])])
+      .then(([vendorRes, eventsRes]) => {
+        if (cancelled) return;
+        setData(vendorRes);
+        setEvents(eventsRes);
+        if (eventsRes.length > 0) {
+          setSelectedEventId(String(eventsRes[0].id));
+          if (!searchParams.get("guests")) {
+            setGuests(String(eventsRes[0].guest_count));
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -70,7 +80,29 @@ export default function VendorDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, searchParams]);
+
+  async function handleBook(service) {
+    if (!selectedEventId) {
+      setNotice("Create an event on the Events tab first so we know where to add this service.");
+      return;
+    }
+    setBookingIdInFlight(service.id);
+    setNotice("");
+    try {
+      const booking = await addBooking(Number(selectedEventId), service.id, 1);
+      const ev = events.find((e) => String(e.id) === selectedEventId);
+      setNotice(
+        `Added "${service.name}" (${formatMoney(booking.agreed_price)}) to ${
+          ev ? ev.name : "your event"
+        }!`
+      );
+    } catch (err) {
+      setNotice(`Could not add booking: ${err.message}`);
+    } finally {
+      setBookingIdInFlight(null);
+    }
+  }
 
   if (loading) {
     return (
@@ -104,7 +136,7 @@ export default function VendorDetailPage() {
           type="button"
           className="btn-secondary"
           onClick={() =>
-            setNotice("Boards are coming in Step 9 — you'll be able to save this vendor to any board.")
+            setNotice("Boards are coming next — you'll be able to save this vendor to any board.")
           }
         >
           + Save to Board
@@ -113,7 +145,14 @@ export default function VendorDetailPage() {
 
       {notice && (
         <div className="notice-box">
-          <span>{notice}</span>
+          <span>
+            {notice}{" "}
+            {notice.startsWith("Added") && (
+              <Link to="/events" className="back-link" style={{ marginLeft: 8 }}>
+                View in Events →
+              </Link>
+            )}
+          </span>
           <button type="button" className="notice-close" onClick={() => setNotice("")}>
             ×
           </button>
@@ -145,16 +184,37 @@ export default function VendorDetailPage() {
           <section className="detail-section">
             <div className="section-header">
               <h2>Services & Pricing</h2>
-              <label className="inline-guests">
-                <span>Estimate for guests:</span>
-                <input
-                  type="number"
-                  min="1"
-                  placeholder="e.g. 100"
-                  value={guests}
-                  onChange={(e) => setGuests(e.target.value)}
-                />
-              </label>
+              <div className="service-controls">
+                {events.length > 0 && (
+                  <label className="inline-guests">
+                    <span>Event:</span>
+                    <select
+                      value={selectedEventId}
+                      onChange={(e) => {
+                        setSelectedEventId(e.target.value);
+                        const ev = events.find((x) => String(x.id) === e.target.value);
+                        if (ev) setGuests(String(ev.guest_count));
+                      }}
+                    >
+                      {events.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.name} ({ev.guest_count} guests)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="inline-guests">
+                  <span>Guests:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="100"
+                    value={guests}
+                    onChange={(e) => setGuests(e.target.value)}
+                  />
+                </label>
+              </div>
             </div>
 
             {mainServices.map((s) => {
@@ -176,13 +236,10 @@ export default function VendorDetailPage() {
                     <button
                       type="button"
                       className="btn-primary"
-                      onClick={() =>
-                        setNotice(
-                          `Booking "${s.name}" will be enabled in Step 7 once we add login and events.`
-                        )
-                      }
+                      disabled={bookingIdInFlight === s.id}
+                      onClick={() => handleBook(s)}
                     >
-                      Book Service
+                      {bookingIdInFlight === s.id ? "Adding..." : "Book Service"}
                     </button>
                   </div>
                 </div>
@@ -205,13 +262,10 @@ export default function VendorDetailPage() {
                       <button
                         type="button"
                         className="btn-secondary"
-                        onClick={() =>
-                          setNotice(
-                            `Adding "${s.name}" to an event will be enabled in Steps 6–7.`
-                          )
-                        }
+                        disabled={bookingIdInFlight === s.id}
+                        onClick={() => handleBook(s)}
                       >
-                        Add to Event
+                        {bookingIdInFlight === s.id ? "Adding..." : "Add to Event"}
                       </button>
                     </div>
                   </div>
