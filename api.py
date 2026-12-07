@@ -9,6 +9,8 @@ Optional in .env: CORS_ORIGINS (comma-separated, defaults to localhost:5173 and 
 from contextlib import asynccontextmanager
 from datetime import date
 import os
+import secrets
+import string
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
@@ -120,6 +122,11 @@ class EventUpdate(BaseModel):
 class BookingCreate(BaseModel):
     service_id: int = Field(..., ge=1)
     quantity: int = Field(default=1, ge=1, le=100)
+
+
+def generate_confirmation_code() -> str:
+    alphabet = string.ascii_uppercase + string.digits
+    return "EVT-" + "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 @app.get("/health")
@@ -515,6 +522,20 @@ def add_booking(event_id: int, body: BookingCreate):
         if not service:
             raise HTTPException(status_code=404, detail="Service not found")
 
+        existing = conn.execute(
+            """
+            SELECT id FROM bookings
+            WHERE event_id = %s AND service_id = %s AND status <> 'cancelled'
+            LIMIT 1
+            """,
+            (event_id, body.service_id),
+        ).fetchone()
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail="This service is already added to this event.",
+            )
+
         if service["price_unit"] == "per_person":
             qty = 1
             agreed_price = float(service["base_price"]) * event["guest_count"]
@@ -535,9 +556,90 @@ def add_booking(event_id: int, body: BookingCreate):
     return booking
 
 
+@app.patch("/bookings/{booking_id}/confirm")
+def confirm_booking(booking_id: int):
+    """Confirm a pending booking, generate a confirmation code, and lock vendor availability."""
+    with app_pool.connection() as conn:
+        booking = conn.execute(
+            """
+            SELECT b.id, b.event_id, b.status, b.confirmation_code,
+                   e.event_date, s.vendor_id
+            FROM bookings b
+            JOIN events e ON e.id = b.event_id
+            JOIN services s ON s.id = b.service_id
+            WHERE b.id = %s
+            """,
+            (booking_id,),
+        ).fetchone()
+
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        if booking["status"] == "cancelled":
+            raise HTTPException(status_code=400, detail="Cannot confirm a cancelled booking")
+        if booking["status"] == "confirmed":
+            return {
+                "id": booking["id"],
+                "event_id": booking["event_id"],
+                "status": booking["status"],
+                "confirmation_code": booking["confirmation_code"],
+            }
+
+        # Check availability row for this vendor on the event date (if one exists)
+        avail = conn.execute(
+            """
+            SELECT id, is_booked
+            FROM availability
+            WHERE vendor_id = %s AND date = %s
+            FOR UPDATE
+            """,
+            (booking["vendor_id"], booking["event_date"]),
+        ).fetchone()
+
+        if avail and avail["is_booked"]:
+            raise HTTPException(
+                status_code=409,
+                detail="This vendor is already booked on that event date.",
+            )
+
+        code = generate_confirmation_code()
+        updated = conn.execute(
+            """
+            UPDATE bookings
+            SET status = 'confirmed', confirmation_code = %s
+            WHERE id = %s
+            RETURNING id, event_id, status, confirmation_code
+            """,
+            (code, booking_id),
+        ).fetchone()
+
+        if avail:
+            conn.execute(
+                "UPDATE availability SET is_booked = true WHERE id = %s",
+                (avail["id"],),
+            )
+
+        conn.commit()
+
+    return updated
+
+
 @app.patch("/bookings/{booking_id}/cancel")
 def cancel_booking(booking_id: int):
     with app_pool.connection() as conn:
+        booking = conn.execute(
+            """
+            SELECT b.id, b.event_id, b.status, e.event_date, s.vendor_id
+            FROM bookings b
+            JOIN events e ON e.id = b.event_id
+            JOIN services s ON s.id = b.service_id
+            WHERE b.id = %s
+            """,
+            (booking_id,),
+        ).fetchone()
+
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found")
+
         row = conn.execute(
             """
             UPDATE bookings
@@ -547,8 +649,30 @@ def cancel_booking(booking_id: int):
             """,
             (booking_id,),
         ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Booking not found")
+
+        # If this was a confirmed booking, free the vendor's date if no other confirmed booking holds it
+        if booking["status"] == "confirmed":
+            other = conn.execute(
+                """
+                SELECT 1
+                FROM bookings b
+                JOIN events e ON e.id = b.event_id
+                JOIN services s ON s.id = b.service_id
+                WHERE s.vendor_id = %s
+                  AND e.event_date = %s
+                  AND b.status = 'confirmed'
+                  AND b.id <> %s
+                LIMIT 1
+                """,
+                (booking["vendor_id"], booking["event_date"], booking_id),
+            ).fetchone()
+
+            if not other:
+                conn.execute(
+                    "UPDATE availability SET is_booked = false WHERE vendor_id = %s AND date = %s",
+                    (booking["vendor_id"], booking["event_date"]),
+                )
+
         conn.commit()
     return row
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   cancelBooking,
+  confirmBooking,
   createEvent,
   deleteEvent,
   getEvent,
@@ -155,6 +156,16 @@ export default function EventsPage() {
       setSearchParams({});
       setSelectedId(null);
       await loadEvents(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleConfirmBooking(bookingId) {
+    setError("");
+    try {
+      await confirmBooking(bookingId);
+      await loadEvents(selectedId);
     } catch (err) {
       setError(err.message);
     }
@@ -422,15 +433,26 @@ export default function EventsPage() {
                       </div>
                       <div className="service-action">
                         <div className="price">{formatMoney(b.agreed_price)}</div>
-                        {b.status !== "cancelled" && (
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => handleCancelBooking(b.id)}
-                          >
-                            Cancel
-                          </button>
-                        )}
+                        <div className="service-controls">
+                          {b.status === "pending" && (
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              onClick={() => handleConfirmBooking(b.id)}
+                            >
+                              Confirm
+                            </button>
+                          )}
+                          {b.status !== "cancelled" && (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => handleCancelBooking(b.id)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))

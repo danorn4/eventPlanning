@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { addBooking, getEvents, getVendor } from "../api/client";
+import { addBooking, getEvent, getEvents, getVendor } from "../api/client";
 
 function formatMoney(value) {
   return `$${Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
@@ -49,6 +49,7 @@ export default function VendorDetailPage() {
   const [data, setData] = useState(null);
   const [events, setEvents] = useState([]);
   const [selectedEventId, setSelectedEventId] = useState(initialEventId);
+  const [bookedServiceIds, setBookedServiceIds] = useState(new Set());
   const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -99,6 +100,28 @@ export default function VendorDetailPage() {
     };
   }, [id, selectedEventDate]);
 
+  useEffect(() => {
+    if (!selectedEventId) {
+      setBookedServiceIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    getEvent(selectedEventId)
+      .then((res) => {
+        if (cancelled) return;
+        const activeIds = new Set(
+          res.bookings
+            .filter((b) => b.status !== "cancelled")
+            .map((b) => b.service_id)
+        );
+        setBookedServiceIds(activeIds);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedEventId]);
+
   async function handleBook(service) {
     if (!selectedEventId) {
       setNotice("Create an event on the Events tab first so we know where to add this service.");
@@ -108,6 +131,7 @@ export default function VendorDetailPage() {
     setNotice("");
     try {
       const booking = await addBooking(Number(selectedEventId), service.id, 1);
+      setBookedServiceIds((prev) => new Set(prev).add(service.id));
       setNotice(
         `Added "${service.name}" (${formatMoney(booking.agreed_price)}) to ${
           selectedEvent ? selectedEvent.name : "your event"
@@ -239,6 +263,7 @@ export default function VendorDetailPage() {
 
             {mainServices.map((s) => {
               const warning = guestFitWarning(s, guestsNum);
+              const alreadyBooked = bookedServiceIds.has(s.id);
               return (
                 <div key={s.id} className="service-row">
                   <div>
@@ -255,11 +280,15 @@ export default function VendorDetailPage() {
                     <div className="price">{formatServicePrice(s, guestsNum)}</div>
                     <button
                       type="button"
-                      className="btn-primary"
-                      disabled={bookingIdInFlight === s.id}
+                      className={alreadyBooked ? "btn-secondary" : "btn-primary"}
+                      disabled={alreadyBooked || bookingIdInFlight === s.id}
                       onClick={() => handleBook(s)}
                     >
-                      {bookingIdInFlight === s.id ? "Adding..." : "Book Service"}
+                      {alreadyBooked
+                        ? "✓ Added"
+                        : bookingIdInFlight === s.id
+                        ? "Adding..."
+                        : "Book Service"}
                     </button>
                   </div>
                 </div>
@@ -269,27 +298,34 @@ export default function VendorDetailPage() {
             {addOnServices.length > 0 && (
               <>
                 <h3 className="subsection-title">Optional Add-ons</h3>
-                {addOnServices.map((s) => (
-                  <div key={s.id} className="service-row service-addon">
-                    <div>
-                      <div className="service-title">
-                        {s.name} <span className="addon-tag">Add-on</span>
+                {addOnServices.map((s) => {
+                  const alreadyBooked = bookedServiceIds.has(s.id);
+                  return (
+                    <div key={s.id} className="service-row service-addon">
+                      <div>
+                        <div className="service-title">
+                          {s.name} <span className="addon-tag">Add-on</span>
+                        </div>
+                        {s.description && <p className="service-desc">{s.description}</p>}
                       </div>
-                      {s.description && <p className="service-desc">{s.description}</p>}
+                      <div className="service-action">
+                        <div className="price">{formatServicePrice(s, guestsNum)}</div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={alreadyBooked || bookingIdInFlight === s.id}
+                          onClick={() => handleBook(s)}
+                        >
+                          {alreadyBooked
+                            ? "✓ Added"
+                            : bookingIdInFlight === s.id
+                            ? "Adding..."
+                            : "Add to Event"}
+                        </button>
+                      </div>
                     </div>
-                    <div className="service-action">
-                      <div className="price">{formatServicePrice(s, guestsNum)}</div>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        disabled={bookingIdInFlight === s.id}
-                        onClick={() => handleBook(s)}
-                      >
-                        {bookingIdInFlight === s.id ? "Adding..." : "Add to Event"}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </>
             )}
           </section>

@@ -79,6 +79,12 @@ export function addBooking(eventId, serviceId, quantity = 1) {
   });
 }
 
+export function confirmBooking(bookingId) {
+  return request(`/bookings/${bookingId}/confirm`, {
+    method: "PATCH",
+  });
+}
+
 export function cancelBooking(bookingId) {
   return request(`/bookings/${bookingId}/cancel`, {
     method: "PATCH",
