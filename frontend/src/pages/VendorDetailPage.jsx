@@ -26,8 +26,21 @@ function formatDateLabel(isoDate) {
   });
 }
 
-function formatServicePrice(service, guestsNum) {
+function getMinQty(service) {
+  if (service.price_unit === "per_hour" && service.min_hours) {
+    return service.min_hours;
+  }
+  return 1;
+}
+
+function usesStepper(service) {
+  return service.price_unit === "per_hour" || service.price_unit === "per_item";
+}
+
+function formatServicePrice(service, guestsNum, qty = 1) {
+  if (service.base_price == null) return "Custom Quote";
   const base = formatMoney(service.base_price);
+
   if (service.price_unit === "per_person") {
     if (guestsNum > 0) {
       const total = formatMoney(Number(service.base_price) * guestsNum);
@@ -35,8 +48,23 @@ function formatServicePrice(service, guestsNum) {
     }
     return `${base} / person`;
   }
-  if (service.price_unit === "per_hour") return `${base} / hour`;
-  if (service.price_unit === "per_item") return `${base} / item`;
+
+  if (service.price_unit === "per_hour") {
+    if (qty > 1) {
+      const total = formatMoney(Number(service.base_price) * qty);
+      return `${total} (${base}/hr × ${qty} hrs)`;
+    }
+    return `${base} / hr`;
+  }
+
+  if (service.price_unit === "per_item") {
+    if (qty > 1) {
+      const total = formatMoney(Number(service.base_price) * qty);
+      return `${total} (${base}/item × ${qty})`;
+    }
+    return `${base} / item`;
+  }
+
   return `${base} flat`;
 }
 
@@ -61,6 +89,7 @@ export default function VendorDetailPage() {
   const [selectedEventId, setSelectedEventId] = useState(initialEventId);
   const [bookedServiceIds, setBookedServiceIds] = useState(new Set());
   const [bookingIdInFlight, setBookingIdInFlight] = useState(null);
+  const [quantities, setQuantities] = useState({});
 
   // Quick-create event state
   const [showNewEventForm, setShowNewEventForm] = useState(false);
@@ -152,6 +181,21 @@ export default function VendorDetailPage() {
     };
   }, [selectedEventId]);
 
+  function getQty(service) {
+    const min = getMinQty(service);
+    const current = quantities[service.id];
+    return current != null ? Math.max(min, current) : min;
+  }
+
+  function adjustQty(service, delta) {
+    const min = getMinQty(service);
+    setQuantities((prev) => {
+      const current = prev[service.id] != null ? prev[service.id] : min;
+      const next = Math.min(100, Math.max(min, current + delta));
+      return { ...prev, [service.id]: next };
+    });
+  }
+
   function openQuickEventForm(prefillDate = "") {
     setShowNewEventForm(true);
     if (prefillDate) setNewEventDate(prefillDate);
@@ -180,7 +224,9 @@ export default function VendorDetailPage() {
       setShowNewEventForm(false);
       setNewEventName("");
       setNewEventDate("");
-      setNotice(`Created "${created.name}" (${formatDateLabel(created.event_date)}). Click Book Service below to add it!`);
+      setNotice(
+        `Created "${created.name}" (${formatDateLabel(created.event_date)}). Click Book Service below to add it!`
+      );
     } catch (err) {
       setNotice(`Could not create event: ${err.message}`);
     } finally {
@@ -189,15 +235,20 @@ export default function VendorDetailPage() {
   }
 
   async function handleBook(service) {
+    if (service.base_price == null) {
+      setNotice("Contact the vendor directly for a custom quote on this service.");
+      return;
+    }
     if (!selectedEventId || selectedEventId === "__new__") {
       openQuickEventForm();
       setNotice("Create a quick event with your date first, then click Book Service.");
       return;
     }
+    const qty = usesStepper(service) ? getQty(service) : 1;
     setBookingIdInFlight(service.id);
     setNotice("");
     try {
-      const booking = await addBooking(Number(selectedEventId), service.id, 1);
+      const booking = await addBooking(Number(selectedEventId), service.id, qty);
       setBookedServiceIds((prev) => new Set(prev).add(service.id));
       setNotice(
         `Added "${service.name}" (${formatMoney(booking.agreed_price)}) to ${
@@ -486,32 +537,76 @@ export default function VendorDetailPage() {
             {mainServices.map((s) => {
               const warning = guestFitWarning(s, guestsNum);
               const alreadyBooked = !showNewEventForm && bookedServiceIds.has(s.id);
+              const isCustomQuote = s.base_price == null;
+              const qty = getQty(s);
+              const minQty = getMinQty(s);
+              const showQty = !isCustomQuote && !alreadyBooked && usesStepper(s);
+
               return (
                 <div key={s.id} className="service-row">
                   <div>
                     <div className="service-title">{s.name}</div>
                     {s.description && <p className="service-desc">{s.description}</p>}
-                    {(s.min_guests || s.max_guests) && (
-                      <div className="service-meta">
-                        Guests: {s.min_guests ?? "Any"} – {s.max_guests ?? "Any"}
-                      </div>
-                    )}
+                    <div className="service-meta">
+                      {s.min_hours ? `${s.min_hours}-hr minimum` : ""}
+                      {s.min_hours && (s.min_guests || s.max_guests) ? " · " : ""}
+                      {s.min_guests || s.max_guests
+                        ? `Guests: ${s.min_guests ?? "Any"} – ${s.max_guests ?? "Any"}`
+                        : ""}
+                    </div>
                     {warning && <div className="hint-warn">{warning}</div>}
                   </div>
                   <div className="service-action">
-                    <div className="price">{formatServicePrice(s, guestsNum)}</div>
-                    <button
-                      type="button"
-                      className={alreadyBooked ? "btn-secondary" : "btn-primary"}
-                      disabled={alreadyBooked || bookingIdInFlight === s.id}
-                      onClick={() => handleBook(s)}
-                    >
-                      {alreadyBooked
-                        ? "✓ Added"
-                        : bookingIdInFlight === s.id
-                        ? "Adding..."
-                        : "Book Service"}
-                    </button>
+                    <div className="price">{formatServicePrice(s, guestsNum, qty)}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {showQty && (
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            border: "1px solid #374151",
+                            borderRadius: 8,
+                            padding: "2px 6px",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: "2px 8px", minWidth: 26 }}
+                            disabled={qty <= minQty}
+                            onClick={() => adjustQty(s, -1)}
+                          >
+                            −
+                          </button>
+                          <span style={{ minWidth: 22, textAlign: "center", fontSize: "0.9rem" }}>
+                            {qty}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: "2px 8px", minWidth: 26 }}
+                            onClick={() => adjustQty(s, 1)}
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className={alreadyBooked || isCustomQuote ? "btn-secondary" : "btn-primary"}
+                        disabled={alreadyBooked || isCustomQuote || bookingIdInFlight === s.id}
+                        onClick={() => handleBook(s)}
+                      >
+                        {isCustomQuote
+                          ? "Contact for Quote"
+                          : alreadyBooked
+                          ? "✓ Added"
+                          : bookingIdInFlight === s.id
+                          ? "Adding..."
+                          : "Book Service"}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -522,28 +617,100 @@ export default function VendorDetailPage() {
                 <h3 className="subsection-title">Optional Add-ons</h3>
                 {addOnServices.map((s) => {
                   const alreadyBooked = !showNewEventForm && bookedServiceIds.has(s.id);
+                  const isCustomQuote = s.base_price == null;
+                  const parentService = s.parent_service_id
+                    ? services.find((x) => x.id === s.parent_service_id)
+                    : null;
+                  const missingParent = Boolean(
+                    s.parent_service_id &&
+                      (!selectedEventId ||
+                        showNewEventForm ||
+                        !bookedServiceIds.has(s.parent_service_id))
+                  );
+                  const qty = getQty(s);
+                  const minQty = getMinQty(s);
+                  const showQty =
+                    !isCustomQuote && !alreadyBooked && !missingParent && usesStepper(s);
+
                   return (
-                    <div key={s.id} className="service-row service-addon">
+                    <div
+                      key={s.id}
+                      className="service-row service-addon"
+                      style={{ opacity: missingParent ? 0.65 : 1 }}
+                    >
                       <div>
                         <div className="service-title">
                           {s.name} <span className="addon-tag">Add-on</span>
                         </div>
                         {s.description && <p className="service-desc">{s.description}</p>}
+                        {parentService && (
+                          <div className="service-meta">
+                            {missingParent
+                              ? `🔒 Requires "${parentService.name}" first`
+                              : `✓ Unlocked with "${parentService.name}"`}
+                          </div>
+                        )}
                       </div>
                       <div className="service-action">
-                        <div className="price">{formatServicePrice(s, guestsNum)}</div>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          disabled={alreadyBooked || bookingIdInFlight === s.id}
-                          onClick={() => handleBook(s)}
-                        >
-                          {alreadyBooked
-                            ? "✓ Added"
-                            : bookingIdInFlight === s.id
-                            ? "Adding..."
-                            : "Add to Event"}
-                        </button>
+                        <div className="price">{formatServicePrice(s, guestsNum, qty)}</div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {showQty && (
+                            <div
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                border: "1px solid #374151",
+                                borderRadius: 8,
+                                padding: "2px 6px",
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: "2px 8px", minWidth: 26 }}
+                                disabled={qty <= minQty}
+                                onClick={() => adjustQty(s, -1)}
+                              >
+                                −
+                              </button>
+                              <span
+                                style={{ minWidth: 22, textAlign: "center", fontSize: "0.9rem" }}
+                              >
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: "2px 8px", minWidth: 26 }}
+                                onClick={() => adjustQty(s, 1)}
+                              >
+                                +
+                              </button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={
+                              alreadyBooked ||
+                              isCustomQuote ||
+                              missingParent ||
+                              bookingIdInFlight === s.id
+                            }
+                            onClick={() => handleBook(s)}
+                          >
+                            {isCustomQuote
+                              ? "Contact for Quote"
+                              : alreadyBooked
+                              ? "✓ Added"
+                              : missingParent
+                              ? "Locked"
+                              : bookingIdInFlight === s.id
+                              ? "Adding..."
+                              : "Add to Event"}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

@@ -43,6 +43,7 @@ const INITIAL_SERVICE = {
   min_guests: "",
   max_guests: "",
   is_add_on: false,
+  parent_service_id: "",
 };
 
 function formatServicePrice(svc) {
@@ -178,6 +179,7 @@ export default function VendorPortalPage() {
       min_guests: svc.min_guests ?? "",
       max_guests: svc.max_guests ?? "",
       is_add_on: Boolean(svc.is_add_on),
+      parent_service_id: svc.parent_service_id ? String(svc.parent_service_id) : "",
     });
     setShowServiceForm(true);
   }
@@ -203,6 +205,10 @@ export default function VendorPortalPage() {
       min_guests: serviceForm.min_guests !== "" ? Number(serviceForm.min_guests) : null,
       max_guests: serviceForm.max_guests !== "" ? Number(serviceForm.max_guests) : null,
       is_add_on: serviceForm.is_add_on,
+      parent_service_id:
+        serviceForm.is_add_on && serviceForm.parent_service_id !== ""
+          ? Number(serviceForm.parent_service_id)
+          : null,
     };
 
     try {
@@ -479,7 +485,15 @@ export default function VendorPortalPage() {
                     </label>
 
                     <label className="field">
-                      <span>Price ($)</span>
+                      <span>
+                      {serviceForm.price_unit === "per_hour"
+                          ? "Hourly Rate ($ / hr)"
+                          : serviceForm.price_unit === "per_person"
+                          ? "Price per Person ($)"
+                          : serviceForm.price_unit === "per_item"
+                          ? "Price per Item ($)"
+                          : "Flat Package Price ($)"}
+                      </span>
                       <input
                         type="number"
                         min="0"
@@ -547,7 +561,20 @@ export default function VendorPortalPage() {
                       />
                     </label>
                   </div>
-
+                    {!serviceForm.is_custom_quote && serviceForm.base_price !== "" && (
+                    <div className="service-meta" style={{ marginTop: 8 }}>
+                        <strong>Client preview:</strong>{" "}
+                        {serviceForm.price_unit === "per_hour" && Number(serviceForm.min_hours) > 1
+                        ? `$${(Number(serviceForm.base_price) * Number(serviceForm.min_hours)).toLocaleString()} minimum ($${Number(serviceForm.base_price).toLocaleString()}/hr × ${serviceForm.min_hours} hrs)`
+                        : serviceForm.price_unit === "per_hour"
+                        ? `$${Number(serviceForm.base_price).toLocaleString()} / hr`
+                        : serviceForm.price_unit === "per_person"
+                        ? `$${Number(serviceForm.base_price).toLocaleString()} / person`
+                        : serviceForm.price_unit === "per_item"
+                        ? `$${Number(serviceForm.base_price).toLocaleString()} / item`
+                        : `$${Number(serviceForm.base_price).toLocaleString()} flat`}
+                    </div>
+                    )}
                   <div
                     style={{
                       display: "flex",
@@ -578,6 +605,30 @@ export default function VendorPortalPage() {
                       Optional Add-On
                     </label>
                   </div>
+
+                  {serviceForm.is_add_on && (
+                    <div className="filter-grid" style={{ marginTop: 12 }}>
+                      <label className="field field-wide">
+                        <span>Requires Base Service (optional)</span>
+                        <select
+                          value={serviceForm.parent_service_id}
+                          onChange={(e) =>
+                            setServiceForm({
+                              ...serviceForm,
+                              parent_service_id: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="">Any core service (general add-on)</option>
+                          {coreServices.map((core) => (
+                            <option key={core.id} value={core.id}>
+                              {core.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
 
                   <div className="filter-footer">
                     <button
@@ -650,6 +701,13 @@ export default function VendorPortalPage() {
                               {svc.name} <span className="badge">Add-on</span>
                             </div>
                             {svc.description && <p className="service-desc">{svc.description}</p>}
+                            {svc.parent_service_id && (
+                              <div className="service-meta">
+                                Requires:{" "}
+                                {coreServices.find((c) => c.id === svc.parent_service_id)?.name ||
+                                  "Base package"}
+                              </div>
+                            )}
                           </div>
                           <div className="service-action">
                             <div className="price">{formatServicePrice(svc)}</div>

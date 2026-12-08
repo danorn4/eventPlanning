@@ -161,6 +161,7 @@ class ServiceUpsert(BaseModel):
     max_guests: Optional[int] = Field(default=None, ge=1)
     min_hours: Optional[int] = Field(default=None, ge=1)
     is_add_on: bool = False
+    parent_service_id: Optional[int] = Field(default=None, ge=1)
 
 
 class AvailabilityToggle(BaseModel):
@@ -361,14 +362,13 @@ def get_vendor(
         services = conn.execute(
             """
             SELECT id, name, description, base_price, price_unit,
-                   min_guests, max_guests, is_add_on
+                   min_guests, max_guests, min_hours, is_add_on, parent_service_id
             FROM services
             WHERE vendor_id = %s
-            ORDER BY is_add_on ASC, base_price ASC
+            ORDER BY is_add_on ASC, base_price ASC NULLS LAST, id ASC
             """,
             (vendor_id,),
         ).fetchall()
-
         reviews = conn.execute(
             """
             SELECT r.id,
@@ -591,11 +591,46 @@ def add_booking(event_id: int, body: BookingCreate, client: dict = Depends(get_c
             raise HTTPException(status_code=404, detail="Event not found")
 
         service = conn.execute(
-            "SELECT id, base_price, price_unit FROM services WHERE id = %s",
+            """
+            SELECT id, base_price, price_unit, min_hours, parent_service_id
+            FROM services
+            WHERE id = %s
+            """,
             (body.service_id,),
         ).fetchone()
         if not service:
             raise HTTPException(status_code=404, detail="Service not found")
+
+        if service["base_price"] is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Custom quote services cannot be booked directly. Contact the vendor for pricing.",
+            )
+
+        if service["parent_service_id"] is not None:
+            has_parent = conn.execute(
+                """
+                SELECT 1 FROM bookings
+                WHERE event_id = %s AND service_id = %s AND status <> 'cancelled'
+                LIMIT 1
+                """,
+                (event_id, service["parent_service_id"]),
+            ).fetchone()
+            if not has_parent:
+                raise HTTPException(
+                    status_code=400,
+                    detail="You must book the required base service before adding this add-on.",
+                )
+
+        if (
+            service["price_unit"] == "per_hour"
+            and service["min_hours"]
+            and body.quantity < service["min_hours"]
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"This service requires a minimum of {service['min_hours']} hours.",
+            )
 
         existing = conn.execute(
             """
@@ -971,7 +1006,7 @@ def get_my_vendor(auth_user: dict = Depends(get_current_auth_user)):
         services = conn.execute(
             """
             SELECT id, name, description, base_price, price_unit,
-                   min_guests, max_guests, min_hours, is_add_on
+                   min_guests, max_guests, min_hours, is_add_on, parent_service_id
             FROM services
             WHERE vendor_id = %s
             ORDER BY is_add_on ASC, base_price ASC NULLS LAST, id ASC
@@ -1052,12 +1087,25 @@ def update_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_
 
 @app.post("/vendor/services", status_code=201)
 def create_vendor_service(body: ServiceUpsert, vendor: dict = Depends(get_current_vendor)):
+    parent_id = body.parent_service_id if body.is_add_on else None
     with app_pool.connection() as conn:
+        if parent_id is not None:
+            parent = conn.execute(
+                "SELECT id FROM services WHERE id = %s AND vendor_id = %s AND is_add_on = false",
+                (parent_id, vendor["id"]),
+            ).fetchone()
+            if not parent:
+                raise HTTPException(status_code=400, detail="Invalid parent_service_id.")
+
         row = conn.execute(
             """
-            INSERT INTO services (vendor_id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on
+            INSERT INTO services (
+                vendor_id, name, description, base_price, price_unit,
+                min_guests, max_guests, min_hours, is_add_on, parent_service_id
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, name, description, base_price, price_unit,
+                      min_guests, max_guests, min_hours, is_add_on, parent_service_id
             """,
             (
                 vendor["id"],
@@ -1069,6 +1117,7 @@ def create_vendor_service(body: ServiceUpsert, vendor: dict = Depends(get_curren
                 body.max_guests,
                 body.min_hours,
                 body.is_add_on,
+                parent_id,
             ),
         ).fetchone()
         conn.commit()
@@ -1077,14 +1126,28 @@ def create_vendor_service(body: ServiceUpsert, vendor: dict = Depends(get_curren
 
 @app.patch("/vendor/services/{service_id}")
 def update_vendor_service(service_id: int, body: ServiceUpsert, vendor: dict = Depends(get_current_vendor)):
+    parent_id = body.parent_service_id if body.is_add_on else None
+    if parent_id == service_id:
+        raise HTTPException(status_code=400, detail="A service cannot depend on itself.")
+
     with app_pool.connection() as conn:
+        if parent_id is not None:
+            parent = conn.execute(
+                "SELECT id FROM services WHERE id = %s AND vendor_id = %s AND is_add_on = false",
+                (parent_id, vendor["id"]),
+            ).fetchone()
+            if not parent:
+                raise HTTPException(status_code=400, detail="Invalid parent_service_id.")
+
         row = conn.execute(
             """
             UPDATE services
             SET name = %s, description = %s, base_price = %s, price_unit = %s,
-                min_guests = %s, max_guests = %s, min_hours = %s, is_add_on = %s
+                min_guests = %s, max_guests = %s, min_hours = %s,
+                is_add_on = %s, parent_service_id = %s
             WHERE id = %s AND vendor_id = %s
-            RETURNING id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on
+            RETURNING id, name, description, base_price, price_unit,
+                      min_guests, max_guests, min_hours, is_add_on, parent_service_id
             """,
             (
                 body.name.strip(),
@@ -1095,6 +1158,7 @@ def update_vendor_service(service_id: int, body: ServiceUpsert, vendor: dict = D
                 body.max_guests,
                 body.min_hours,
                 body.is_add_on,
+                parent_id,
                 service_id,
                 vendor["id"],
             ),
