@@ -1,3 +1,4 @@
+import AvailabilityCalendar from "../components/AvailabilityCalendar";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -249,25 +250,28 @@ export default function VendorPortalPage() {
     );
   }
 
-  async function handleBulkOpen(e) {
-    e.preventDefault();
-    if (bulkWeekdays.length === 0) {
-      setError("Select at least one day of the week.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await bulkOpenAvailability(bulkStart, bulkEnd, bulkWeekdays);
-      setNotice(`Added ${res.added} new open dates (${res.total_matched} matched in range).`);
-      await loadPortal();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setSaving(false);
-    }
+async function handleBulkAction(isBooked) {
+  if (bulkWeekdays.length === 0) {
+    setError("Select at least one day of the week.");
+    return;
   }
+  setSaving(true);
+  setError("");
+  setNotice("");
+  try {
+    const res = await bulkOpenAvailability(bulkStart, bulkEnd, bulkWeekdays, isBooked);
+    setNotice(
+      isBooked
+        ? `Blocked ${res.added} dates (${res.total_matched} matched in range).`
+        : `Added ${res.added} new open dates (${res.total_matched} matched in range).`
+    );
+    await loadPortal();
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setSaving(false);
+  }
+}
 
   async function handleToggleDate(dateStr, nextBooked) {
     setError("");
@@ -741,11 +745,11 @@ export default function VendorPortalPage() {
             <section className="detail-section">
               <h2>Manage Availability</h2>
               <p className="muted-text">
-                Bulk-open your regular operating days, then click any date below to block or reopen it.
+                Bulk-open or block your regular weekly schedule, then click any date on the calendar to adjust individual days.
               </p>
 
-              <form className="filter-bar" onSubmit={handleBulkOpen} style={{ marginBottom: 18 }}>
-                <h3 style={{ margin: "0 0 12px", fontSize: "1rem" }}>Bulk Open Weekly Schedule</h3>
+              <div className="filter-bar" style={{ marginBottom: 18 }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: "1rem" }}>Bulk Weekly Schedule</h3>
                 <div className="filter-grid">
                   <label className="field">
                     <span>From</span>
@@ -785,72 +789,29 @@ export default function VendorPortalPage() {
                   </div>
                 </div>
                 <div className="filter-footer">
-                  <span />
-                  <button type="submit" className="btn-primary" disabled={saving}>
-                    {saving ? "Opening..." : "Open Matching Dates"}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={saving}
+                    onClick={() => handleBulkAction(true)}
+                  >
+                    {saving ? "Updating..." : "Block Matching Dates"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={saving}
+                    onClick={() => handleBulkAction(false)}
+                  >
+                    {saving ? "Updating..." : "Open Matching Dates"}
                   </button>
                 </div>
-              </form>
-
-              <div
-                style={{
-                  display: "flex",
-                  gap: 10,
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  marginBottom: 18,
-                }}
-              >
-                <input
-                  type="date"
-                  value={singleDate}
-                  onChange={(e) => setSingleDate(e.target.value)}
-                  style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #d1d5db" }}
-                />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => handleToggleDate(singleDate, false)}
-                >
-                  Mark Open
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => handleToggleDate(singleDate, true)}
-                >
-                  Block Date
-                </button>
               </div>
 
-              <h3 className="subsection-title">
-                Upcoming Dates ({availability.length}) — click any date to toggle
-              </h3>
-              {availability.length === 0 ? (
-                <p className="muted-text">
-                  No upcoming dates yet. Use <strong>Bulk Open Weekly Schedule</strong> above to add your open days.
-                </p>
-              ) : (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
-                  {availability.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => handleToggleDate(a.date, !a.is_booked)}
-                      className={a.is_booked ? "btn-secondary" : "btn-primary"}
-                      style={{
-                        padding: "6px 12px",
-                        fontSize: "0.85rem",
-                        opacity: a.is_booked ? 0.65 : 1,
-                        textDecoration: a.is_booked ? "line-through" : "none",
-                      }}
-                      title={a.is_booked ? "Click to mark open" : "Click to block date"}
-                    >
-                      {a.date} · {a.is_booked ? "Blocked" : "Open"}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <AvailabilityCalendar
+                availability={availability}
+                onToggleDate={handleToggleDate}
+              />
             </section>
           )}
 

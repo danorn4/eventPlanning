@@ -166,13 +166,14 @@ class ServiceUpsert(BaseModel):
 
 class AvailabilityToggle(BaseModel):
     date: date
-    is_booked: bool = False
+    is_booked: Optional[bool] = False  # False = Open, True = Blocked, None = Not scheduled
 
 
 class AvailabilityBulk(BaseModel):
     start_date: date
     end_date: date
     weekdays: list[int] = Field(..., min_length=1)  # 0=Mon ... 6=Sun
+    is_booked: bool = False
 
 
 def generate_confirmation_code() -> str:
@@ -1020,7 +1021,7 @@ def get_my_vendor(auth_user: dict = Depends(get_current_auth_user)):
             FROM availability
             WHERE vendor_id = %s AND date >= CURRENT_DATE
             ORDER BY date ASC
-            LIMIT 90
+            LIMIT 365
             """,
             (vendor["id"],),
         ).fetchall()
@@ -1184,8 +1185,16 @@ def delete_vendor_service(service_id: int, vendor: dict = Depends(get_current_ve
 
 @app.post("/vendor/availability/toggle")
 def toggle_vendor_availability(body: AvailabilityToggle, vendor: dict = Depends(get_current_vendor)):
-    """Upsert a single date as open (is_booked=false) or blocked (is_booked=true)."""
+    """Set a date to open (False), blocked (True), or not scheduled (None)."""
     with app_pool.connection() as conn:
+        if body.is_booked is None:
+            conn.execute(
+                "DELETE FROM availability WHERE vendor_id = %s AND date = %s",
+                (vendor["id"], body.date),
+            )
+            conn.commit()
+            return {"deleted": True, "date": body.date}
+
         existing = conn.execute(
             "SELECT id FROM availability WHERE vendor_id = %s AND date = %s",
             (vendor["id"], body.date),
@@ -1206,7 +1215,7 @@ def toggle_vendor_availability(body: AvailabilityToggle, vendor: dict = Depends(
 
 @app.post("/vendor/availability/bulk")
 def bulk_open_availability(body: AvailabilityBulk, vendor: dict = Depends(get_current_vendor)):
-    """Open all matching weekdays in a date range without overwriting already-booked dates."""
+    """Bulk-open or bulk-block all matching weekdays in a date range."""
     from datetime import timedelta
 
     if body.end_date < body.start_date:
@@ -1215,29 +1224,35 @@ def bulk_open_availability(body: AvailabilityBulk, vendor: dict = Depends(get_cu
         raise HTTPException(status_code=400, detail="Range cannot exceed 180 days.")
 
     target_weekdays = set(body.weekdays)
-    dates_to_add = []
+    dates_to_process = []
     curr = body.start_date
     while curr <= body.end_date:
         if curr.weekday() in target_weekdays:
-            dates_to_add.append(curr)
+            dates_to_process.append(curr)
         curr += timedelta(days=1)
 
-    added = 0
+    updated = 0
     with app_pool.connection() as conn:
-        for d in dates_to_add:
+        for d in dates_to_process:
             existing = conn.execute(
-                "SELECT id FROM availability WHERE vendor_id = %s AND date = %s",
+                "SELECT id, is_booked FROM availability WHERE vendor_id = %s AND date = %s",
                 (vendor["id"], d),
             ).fetchone()
             if not existing:
                 conn.execute(
-                    "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, false)",
-                    (vendor["id"], d),
+                    "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, %s)",
+                    (vendor["id"], d, body.is_booked),
                 )
-                added += 1
+                updated += 1
+            elif body.is_booked and not existing["is_booked"]:
+                conn.execute(
+                    "UPDATE availability SET is_booked = true WHERE id = %s",
+                    (existing["id"],),
+                )
+                updated += 1
         conn.commit()
 
-    return {"added": added, "total_matched": len(dates_to_add)}
+    return {"added": updated, "total_matched": len(dates_to_process)}
 
 @app.post("/ask")
 def ask_ai(body: AskRequest):

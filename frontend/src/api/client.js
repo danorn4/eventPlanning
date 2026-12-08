@@ -210,14 +210,14 @@ export function toggleVendorAvailability(date, isBooked) {
   });
 }
 
-export function bulkOpenAvailability(startDate, endDate, weekdays) {
+export function bulkOpenAvailability(startDate, endDate, weekdays, isBooked = false) {
   return request("/vendor/availability/bulk", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       start_date: startDate,
       end_date: endDate,
       weekdays,
+      is_booked: isBooked,
     }),
   });
 }
