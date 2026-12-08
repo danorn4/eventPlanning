@@ -1,12 +1,32 @@
+import { supabase } from "../lib/supabase";
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, options);
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+
+  const headers = { ...(options.headers || {}) };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`API error ${res.status}: ${text || res.statusText}`);
+    let msg = `API error ${res.status}: ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body.detail) msg = body.detail;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(msg);
   }
   return res.json();
+}
+
+export function getMe() {
+  return request("/me");
 }
 
 export function getCategories() {
@@ -41,8 +61,8 @@ export function askAI(question, strategy = "single_domain", useNotes = true) {
   });
 }
 
-export function getEvents(clientId = 1) {
-  return request(`/events?client_id=${clientId}`);
+export function getEvents() {
+  return request("/events");
 }
 
 export function createEvent(payload) {
@@ -91,8 +111,8 @@ export function cancelBooking(bookingId) {
   });
 }
 
-export function getBoards(clientId = 1) {
-  return request(`/boards?client_id=${clientId}`);
+export function getBoards() {
+  return request("/boards");
 }
 
 export function createBoard(payload) {
@@ -134,6 +154,70 @@ export function createReview(bookingId, rating, comment = "") {
     body: JSON.stringify({
       rating: Number(rating),
       comment: comment.trim() || null,
+    }),
+  });
+}
+
+// --- Vendor Portal ---
+
+export function getMyVendor() {
+  return request("/vendor/me");
+}
+
+export function createVendorProfile(payload) {
+  return request("/vendor/profile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateVendorProfile(payload) {
+  return request("/vendor/profile", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createVendorService(payload) {
+  return request("/vendor/services", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateVendorService(serviceId, payload) {
+  return request(`/vendor/services/${serviceId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteVendorService(serviceId) {
+  return request(`/vendor/services/${serviceId}`, {
+    method: "DELETE",
+  });
+}
+
+export function toggleVendorAvailability(date, isBooked) {
+  return request("/vendor/availability/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ date, is_booked: isBooked }),
+  });
+}
+
+export function bulkOpenAvailability(startDate, endDate, weekdays) {
+  return request("/vendor/availability/bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      start_date: startDate,
+      end_date: endDate,
+      weekdays,
     }),
   });
 }

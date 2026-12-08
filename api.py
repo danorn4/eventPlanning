@@ -3,7 +3,7 @@
 Run locally:
     uvicorn api:app --reload
 
-Needs in .env: DATABASE_URL_READONLY, DATABASE_URL_APP, OPENAI_API_KEY, OPENAI_MODEL
+Needs in .env: DATABASE_URL_READONLY, DATABASE_URL_APP, SUPABASE_URL, SUPABASE_ANON_KEY, OPENAI_API_KEY, OPENAI_MODEL
 Optional in .env: CORS_ORIGINS (comma-separated, defaults to localhost:5173 and localhost:3000)
 """
 from contextlib import asynccontextmanager
@@ -14,16 +14,17 @@ import string
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+load_dotenv()
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
+import auth as auth_utils
 import nl_query as nlq
-
-load_dotenv()
 
 READONLY_URL = os.getenv("DATABASE_URL_READONLY")
 APP_URL = os.getenv("DATABASE_URL_APP")
@@ -123,6 +124,7 @@ class BookingCreate(BaseModel):
     service_id: int = Field(..., ge=1)
     quantity: int = Field(default=1, ge=1, le=100)
 
+
 class BoardCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     is_shared: bool = False
@@ -135,13 +137,71 @@ class BoardItemCreate(BaseModel):
     image_url: Optional[str] = None
     note: Optional[str] = Field(default=None, max_length=300)
 
+
 class ReviewCreate(BaseModel):
     rating: int = Field(..., ge=1, le=5)
     comment: Optional[str] = Field(default=None, max_length=1000)
 
+class VendorProfileUpsert(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    category_id: int = Field(..., ge=1)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    city: str = Field(..., min_length=2, max_length=80)
+    county: str = Field(..., min_length=2, max_length=80)
+    email: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class ServiceUpsert(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    base_price: Optional[float] = Field(default=None, ge=0)
+    price_unit: Literal["flat", "per_hour", "per_person", "per_item"] = "flat"
+    min_guests: Optional[int] = Field(default=None, ge=1)
+    max_guests: Optional[int] = Field(default=None, ge=1)
+    min_hours: Optional[int] = Field(default=None, ge=1)
+    is_add_on: bool = False
+
+
+class AvailabilityToggle(BaseModel):
+    date: date
+    is_booked: bool = False
+
+
+class AvailabilityBulk(BaseModel):
+    start_date: date
+    end_date: date
+    weekdays: list[int] = Field(..., min_length=1)  # 0=Mon ... 6=Sun
+
+
 def generate_confirmation_code() -> str:
     alphabet = string.ascii_uppercase + string.digits
     return "EVT-" + "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def get_current_client(authorization: Optional[str] = Header(default=None)) -> dict:
+    auth_user = auth_utils.verify_supabase_token(authorization)
+    with app_pool.connection() as conn:
+        return auth_utils.get_or_create_client(conn, auth_user)
+
+def get_current_auth_user(authorization: Optional[str] = Header(default=None)) -> dict:
+    return auth_utils.verify_supabase_token(authorization)
+
+
+def get_current_vendor(auth_user: dict = Depends(get_current_auth_user)) -> dict:
+    with app_pool.connection() as conn:
+        vendor = conn.execute(
+            "SELECT id, auth_user_id, name, category_id, city, county FROM vendors WHERE auth_user_id = %s",
+            (auth_user["id"],),
+        ).fetchone()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="No vendor profile found for this account.")
+    return vendor
+
+
+@app.get("/me")
+def get_me(client: dict = Depends(get_current_client)):
+    return client
 
 
 @app.get("/health")
@@ -358,30 +418,27 @@ def get_vendor(
 
 
 @app.get("/events")
-def list_events(client_id: Optional[int] = Query(default=None, ge=1)):
-    """List events along with their live budget summary."""
-    where_sql = "WHERE e.client_id = %s" if client_id is not None else ""
-    params = (client_id,) if client_id is not None else ()
-
+def list_events(client: dict = Depends(get_current_client)):
+    """List events for the logged-in user along with their live budget summary."""
     with app_pool.connection() as conn:
         rows = conn.execute(
-            f"""
+            """
             SELECT
                 e.id, e.client_id, e.name, e.event_type, e.event_date,
                 e.city, e.county, e.guest_count, e.budget, e.status, e.notes,
                 s.total_cost, s.budget_remaining, s.within_budget
             FROM events e
             JOIN event_budget_summary s ON s.event_id = e.id
-            {where_sql}
+            WHERE e.client_id = %s
             ORDER BY e.event_date ASC, e.id DESC
             """,
-            params,
+            (client["id"],),
         ).fetchall()
     return rows
 
 
 @app.post("/events", status_code=201)
-def create_event(body: EventCreate):
+def create_event(body: EventCreate, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         row = conn.execute(
             """
@@ -390,7 +447,7 @@ def create_event(body: EventCreate):
             RETURNING id
             """,
             (
-                body.client_id,
+                client["id"],
                 body.name.strip(),
                 body.event_type,
                 body.event_date,
@@ -420,7 +477,7 @@ def create_event(body: EventCreate):
 
 
 @app.get("/events/{event_id}")
-def get_event(event_id: int):
+def get_event(event_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         event = conn.execute(
             """
@@ -430,9 +487,9 @@ def get_event(event_id: int):
                 s.total_cost, s.budget_remaining, s.within_budget
             FROM events e
             JOIN event_budget_summary s ON s.event_id = e.id
-            WHERE e.id = %s
+            WHERE e.id = %s AND e.client_id = %s
             """,
-            (event_id,),
+            (event_id, client["id"]),
         ).fetchone()
 
         if not event:
@@ -461,7 +518,7 @@ def get_event(event_id: int):
 
 
 @app.patch("/events/{event_id}")
-def update_event(event_id: int, body: EventUpdate):
+def update_event(event_id: int, body: EventUpdate, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         row = conn.execute(
             """
@@ -474,7 +531,7 @@ def update_event(event_id: int, body: EventUpdate):
                 guest_count = %s,
                 budget = %s,
                 notes = %s
-            WHERE id = %s
+            WHERE id = %s AND client_id = %s
             RETURNING id
             """,
             (
@@ -487,6 +544,7 @@ def update_event(event_id: int, body: EventUpdate):
                 body.budget,
                 body.notes.strip() if body.notes else None,
                 event_id,
+                client["id"],
             ),
         ).fetchone()
         if not row:
@@ -509,11 +567,11 @@ def update_event(event_id: int, body: EventUpdate):
 
 
 @app.delete("/events/{event_id}")
-def delete_event(event_id: int):
+def delete_event(event_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         row = conn.execute(
-            "DELETE FROM events WHERE id = %s RETURNING id",
-            (event_id,),
+            "DELETE FROM events WHERE id = %s AND client_id = %s RETURNING id",
+            (event_id, client["id"]),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Event not found")
@@ -522,12 +580,12 @@ def delete_event(event_id: int):
 
 
 @app.post("/events/{event_id}/bookings", status_code=201)
-def add_booking(event_id: int, body: BookingCreate):
+def add_booking(event_id: int, body: BookingCreate, client: dict = Depends(get_current_client)):
     """Add a service to an event and compute agreed_price from price_unit."""
     with app_pool.connection() as conn:
         event = conn.execute(
-            "SELECT id, guest_count FROM events WHERE id = %s",
-            (event_id,),
+            "SELECT id, guest_count FROM events WHERE id = %s AND client_id = %s",
+            (event_id, client["id"]),
         ).fetchone()
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
@@ -574,7 +632,7 @@ def add_booking(event_id: int, body: BookingCreate):
 
 
 @app.patch("/bookings/{booking_id}/confirm")
-def confirm_booking(booking_id: int):
+def confirm_booking(booking_id: int, client: dict = Depends(get_current_client)):
     """Confirm a pending booking, generate a confirmation code, and lock vendor availability."""
     with app_pool.connection() as conn:
         booking = conn.execute(
@@ -584,9 +642,9 @@ def confirm_booking(booking_id: int):
             FROM bookings b
             JOIN events e ON e.id = b.event_id
             JOIN services s ON s.id = b.service_id
-            WHERE b.id = %s
+            WHERE b.id = %s AND e.client_id = %s
             """,
-            (booking_id,),
+            (booking_id, client["id"]),
         ).fetchone()
 
         if not booking:
@@ -601,7 +659,6 @@ def confirm_booking(booking_id: int):
                 "confirmation_code": booking["confirmation_code"],
             }
 
-        # Check availability row for this vendor on the event date (if one exists)
         avail = conn.execute(
             """
             SELECT id, is_booked
@@ -641,7 +698,7 @@ def confirm_booking(booking_id: int):
 
 
 @app.patch("/bookings/{booking_id}/cancel")
-def cancel_booking(booking_id: int):
+def cancel_booking(booking_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         booking = conn.execute(
             """
@@ -649,9 +706,9 @@ def cancel_booking(booking_id: int):
             FROM bookings b
             JOIN events e ON e.id = b.event_id
             JOIN services s ON s.id = b.service_id
-            WHERE b.id = %s
+            WHERE b.id = %s AND e.client_id = %s
             """,
-            (booking_id,),
+            (booking_id, client["id"]),
         ).fetchone()
 
         if not booking:
@@ -667,7 +724,6 @@ def cancel_booking(booking_id: int):
             (booking_id,),
         ).fetchone()
 
-        # If this was a confirmed booking, free the vendor's date if no other confirmed booking holds it
         if booking["status"] == "confirmed":
             other = conn.execute(
                 """
@@ -693,8 +749,9 @@ def cancel_booking(booking_id: int):
         conn.commit()
     return row
 
+
 @app.post("/bookings/{booking_id}/review", status_code=201)
-def create_review(booking_id: int, body: ReviewCreate):
+def create_review(booking_id: int, body: ReviewCreate, client: dict = Depends(get_current_client)):
     """Leave a verified review for a confirmed booking (one review per booking)."""
     with app_pool.connection() as conn:
         booking = conn.execute(
@@ -703,9 +760,9 @@ def create_review(booking_id: int, body: ReviewCreate):
             FROM bookings b
             JOIN events e ON e.id = b.event_id
             JOIN services s ON s.id = b.service_id
-            WHERE b.id = %s
+            WHERE b.id = %s AND e.client_id = %s
             """,
-            (booking_id,),
+            (booking_id, client["id"]),
         ).fetchone()
 
         if not booking:
@@ -744,8 +801,9 @@ def create_review(booking_id: int, body: ReviewCreate):
 
     return review
 
+
 @app.get("/boards")
-def list_boards(client_id: Optional[int] = Query(default=1, ge=1)):
+def list_boards(client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         rows = conn.execute(
             """
@@ -757,13 +815,13 @@ def list_boards(client_id: Optional[int] = Query(default=1, ge=1)):
             GROUP BY b.id
             ORDER BY b.created_at DESC, b.id DESC
             """,
-            (client_id,),
+            (client["id"],),
         ).fetchall()
     return rows
 
 
 @app.post("/boards", status_code=201)
-def create_board(body: BoardCreate):
+def create_board(body: BoardCreate, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         row = conn.execute(
             """
@@ -771,7 +829,7 @@ def create_board(body: BoardCreate):
             VALUES (%s, %s, %s)
             RETURNING id, client_id, name, is_shared, created_at
             """,
-            (body.client_id, body.name.strip(), body.is_shared),
+            (client["id"], body.name.strip(), body.is_shared),
         ).fetchone()
         conn.commit()
     row["item_count"] = 0
@@ -779,25 +837,31 @@ def create_board(body: BoardCreate):
 
 
 @app.delete("/boards/{board_id}")
-def delete_board(board_id: int):
+def delete_board(board_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
-        conn.execute("DELETE FROM board_items WHERE board_id = %s", (board_id,))
-        row = conn.execute(
-            "DELETE FROM boards WHERE id = %s RETURNING id",
-            (board_id,),
+        board = conn.execute(
+            "SELECT id FROM boards WHERE id = %s AND client_id = %s",
+            (board_id, client["id"]),
         ).fetchone()
-        if not row:
+        if not board:
             raise HTTPException(status_code=404, detail="Board not found")
+
+        conn.execute("DELETE FROM board_items WHERE board_id = %s", (board_id,))
+        conn.execute("DELETE FROM boards WHERE id = %s", (board_id,))
         conn.commit()
     return {"deleted": True, "id": board_id}
 
 
 @app.get("/boards/{board_id}")
-def get_board(board_id: int):
+def get_board(board_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         board = conn.execute(
-            "SELECT id, client_id, name, is_shared, created_at FROM boards WHERE id = %s",
-            (board_id,),
+            """
+            SELECT id, client_id, name, is_shared, created_at
+            FROM boards
+            WHERE id = %s AND (client_id = %s OR is_shared = true)
+            """,
+            (board_id, client["id"]),
         ).fetchone()
         if not board:
             raise HTTPException(status_code=404, detail="Board not found")
@@ -825,9 +889,12 @@ def get_board(board_id: int):
 
 
 @app.post("/boards/{board_id}/items", status_code=201)
-def add_board_item(board_id: int, body: BoardItemCreate):
+def add_board_item(board_id: int, body: BoardItemCreate, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
-        board = conn.execute("SELECT id FROM boards WHERE id = %s", (board_id,)).fetchone()
+        board = conn.execute(
+            "SELECT id FROM boards WHERE id = %s AND client_id = %s",
+            (board_id, client["id"]),
+        ).fetchone()
         if not board:
             raise HTTPException(status_code=404, detail="Board not found")
 
@@ -864,16 +931,249 @@ def add_board_item(board_id: int, body: BoardItemCreate):
 
 
 @app.delete("/board-items/{item_id}")
-def delete_board_item(item_id: int):
+def delete_board_item(item_id: int, client: dict = Depends(get_current_client)):
     with app_pool.connection() as conn:
         row = conn.execute(
-            "DELETE FROM board_items WHERE id = %s RETURNING id",
-            (item_id,),
+            """
+            DELETE FROM board_items bi
+            USING boards b
+            WHERE bi.id = %s AND bi.board_id = b.id AND b.client_id = %s
+            RETURNING bi.id
+            """,
+            (item_id, client["id"]),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Board item not found")
         conn.commit()
     return {"deleted": True, "id": item_id}
+
+
+# --- Vendor Portal Endpoints ---
+
+@app.get("/vendor/me")
+def get_my_vendor(auth_user: dict = Depends(get_current_auth_user)):
+    """Return the logged-in user's vendor profile, services, and upcoming availability."""
+    with app_pool.connection() as conn:
+        vendor = conn.execute(
+            """
+            SELECT v.id, v.name, v.category_id, c.name AS category,
+                   v.description, v.city, v.county, v.email, v.phone
+            FROM vendors v
+            JOIN categories c ON c.id = v.category_id
+            WHERE v.auth_user_id = %s
+            """,
+            (auth_user["id"],),
+        ).fetchone()
+
+        if not vendor:
+            return {"vendor": None, "services": [], "availability": []}
+
+        services = conn.execute(
+            """
+            SELECT id, name, description, base_price, price_unit,
+                   min_guests, max_guests, min_hours, is_add_on
+            FROM services
+            WHERE vendor_id = %s
+            ORDER BY is_add_on ASC, base_price ASC NULLS LAST, id ASC
+            """,
+            (vendor["id"],),
+        ).fetchall()
+
+        availability = conn.execute(
+            """
+            SELECT id, date, is_booked
+            FROM availability
+            WHERE vendor_id = %s AND date >= CURRENT_DATE
+            ORDER BY date ASC
+            LIMIT 90
+            """,
+            (vendor["id"],),
+        ).fetchall()
+
+    return {"vendor": vendor, "services": services, "availability": availability}
+
+
+@app.post("/vendor/profile", status_code=201)
+def create_vendor_profile(body: VendorProfileUpsert, auth_user: dict = Depends(get_current_auth_user)):
+    with app_pool.connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM vendors WHERE auth_user_id = %s",
+            (auth_user["id"],),
+        ).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail="Vendor profile already exists.")
+
+        row = conn.execute(
+            """
+            INSERT INTO vendors (auth_user_id, name, category_id, description, city, county, email, phone)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, name, category_id, description, city, county, email, phone
+            """,
+            (
+                auth_user["id"],
+                body.name.strip(),
+                body.category_id,
+                body.description.strip() if body.description else None,
+                body.city.strip(),
+                body.county.strip(),
+                body.email.strip() if body.email else auth_user.get("email"),
+                body.phone.strip() if body.phone else None,
+            ),
+        ).fetchone()
+        conn.commit()
+    return row
+
+
+@app.patch("/vendor/profile")
+def update_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_current_vendor)):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE vendors
+            SET name = %s, category_id = %s, description = %s,
+                city = %s, county = %s, email = %s, phone = %s
+            WHERE id = %s
+            RETURNING id, name, category_id, description, city, county, email, phone
+            """,
+            (
+                body.name.strip(),
+                body.category_id,
+                body.description.strip() if body.description else None,
+                body.city.strip(),
+                body.county.strip(),
+                body.email.strip() if body.email else None,
+                body.phone.strip() if body.phone else None,
+                vendor["id"],
+            ),
+        ).fetchone()
+        conn.commit()
+    return row
+
+
+@app.post("/vendor/services", status_code=201)
+def create_vendor_service(body: ServiceUpsert, vendor: dict = Depends(get_current_vendor)):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO services (vendor_id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on
+            """,
+            (
+                vendor["id"],
+                body.name.strip(),
+                body.description.strip() if body.description else None,
+                body.base_price,
+                body.price_unit,
+                body.min_guests,
+                body.max_guests,
+                body.min_hours,
+                body.is_add_on,
+            ),
+        ).fetchone()
+        conn.commit()
+    return row
+
+
+@app.patch("/vendor/services/{service_id}")
+def update_vendor_service(service_id: int, body: ServiceUpsert, vendor: dict = Depends(get_current_vendor)):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE services
+            SET name = %s, description = %s, base_price = %s, price_unit = %s,
+                min_guests = %s, max_guests = %s, min_hours = %s, is_add_on = %s
+            WHERE id = %s AND vendor_id = %s
+            RETURNING id, name, description, base_price, price_unit, min_guests, max_guests, min_hours, is_add_on
+            """,
+            (
+                body.name.strip(),
+                body.description.strip() if body.description else None,
+                body.base_price,
+                body.price_unit,
+                body.min_guests,
+                body.max_guests,
+                body.min_hours,
+                body.is_add_on,
+                service_id,
+                vendor["id"],
+            ),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Service not found.")
+        conn.commit()
+    return row
+
+
+@app.delete("/vendor/services/{service_id}")
+def delete_vendor_service(service_id: int, vendor: dict = Depends(get_current_vendor)):
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            "DELETE FROM services WHERE id = %s AND vendor_id = %s RETURNING id",
+            (service_id, vendor["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Service not found.")
+        conn.commit()
+    return {"deleted": True, "id": service_id}
+
+
+@app.post("/vendor/availability/toggle")
+def toggle_vendor_availability(body: AvailabilityToggle, vendor: dict = Depends(get_current_vendor)):
+    """Upsert a single date as open (is_booked=false) or blocked (is_booked=true)."""
+    with app_pool.connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM availability WHERE vendor_id = %s AND date = %s",
+            (vendor["id"], body.date),
+        ).fetchone()
+        if existing:
+            row = conn.execute(
+                "UPDATE availability SET is_booked = %s WHERE id = %s RETURNING id, date, is_booked",
+                (body.is_booked, existing["id"]),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, %s) RETURNING id, date, is_booked",
+                (vendor["id"], body.date, body.is_booked),
+            ).fetchone()
+        conn.commit()
+    return row
+
+
+@app.post("/vendor/availability/bulk")
+def bulk_open_availability(body: AvailabilityBulk, vendor: dict = Depends(get_current_vendor)):
+    """Open all matching weekdays in a date range without overwriting already-booked dates."""
+    from datetime import timedelta
+
+    if body.end_date < body.start_date:
+        raise HTTPException(status_code=400, detail="end_date must be on or after start_date.")
+    if (body.end_date - body.start_date).days > 180:
+        raise HTTPException(status_code=400, detail="Range cannot exceed 180 days.")
+
+    target_weekdays = set(body.weekdays)
+    dates_to_add = []
+    curr = body.start_date
+    while curr <= body.end_date:
+        if curr.weekday() in target_weekdays:
+            dates_to_add.append(curr)
+        curr += timedelta(days=1)
+
+    added = 0
+    with app_pool.connection() as conn:
+        for d in dates_to_add:
+            existing = conn.execute(
+                "SELECT id FROM availability WHERE vendor_id = %s AND date = %s",
+                (vendor["id"], d),
+            ).fetchone()
+            if not existing:
+                conn.execute(
+                    "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, false)",
+                    (vendor["id"], d),
+                )
+                added += 1
+        conn.commit()
+
+    return {"added": added, "total_matched": len(dates_to_add)}
 
 @app.post("/ask")
 def ask_ai(body: AskRequest):

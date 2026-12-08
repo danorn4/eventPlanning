@@ -1,3 +1,4 @@
+import { getVendorPhoto } from "../utils/vendorPhotos";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -361,23 +362,34 @@ export default function VendorDetailPage() {
         </div>
       )}
 
-      <section className="detail-header">
-        <div className="card-top">
-          <span className="badge">{vendor.category}</span>
-          <span className="rating">
-            {vendor.avg_rating != null
-              ? `★ ${Number(vendor.avg_rating).toFixed(1)} (${vendor.review_count} reviews)`
-              : "No reviews yet"}
-          </span>
+      <section className="detail-header detail-header-with-photo">
+        <div className="detail-hero-photo">
+          <img
+            src={getVendorPhoto(vendor.category, vendor.id)}
+            alt={`${vendor.name} — ${vendor.category}`}
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
+          />
         </div>
-        <h1>{vendor.name}</h1>
-        <p className="vendor-location">
-          {vendor.city}, {vendor.county} County
-        </p>
-        <p className="detail-desc">{vendor.description}</p>
-        <div className="contact-row">
-          {vendor.email && <span>Email: {vendor.email}</span>}
-          {vendor.phone && <span>Phone: {vendor.phone}</span>}
+        <div className="detail-header-body">
+          <div className="card-top">
+            <span className="badge">{vendor.category}</span>
+            <span className="rating">
+              {vendor.avg_rating != null
+                ? `★ ${Number(vendor.avg_rating).toFixed(1)} (${vendor.review_count} reviews)`
+                : "No reviews yet"}
+            </span>
+          </div>
+          <h1>{vendor.name}</h1>
+          <p className="vendor-location">
+            {vendor.city}, {vendor.county} County
+          </p>
+          <p className="detail-desc">{vendor.description}</p>
+          <div className="contact-row">
+            {vendor.email && <span>Email: {vendor.email}</span>}
+            {vendor.phone && <span>Phone: {vendor.phone}</span>}
+          </div>
         </div>
       </section>
 

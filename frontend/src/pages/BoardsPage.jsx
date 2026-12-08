@@ -1,3 +1,4 @@
+import { getVendorPhoto } from "../utils/vendorPhotos";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -215,38 +216,51 @@ export default function BoardsPage() {
                 ) : (
                   <div className="board-items-grid">
                     {selectedDetail.items.map((item) => (
-                      <article key={item.id} className="vendor-card">
-                        <div className="card-top">
-                          <span className="badge">{item.category}</span>
-                          <span className="rating">
-                            {item.avg_rating != null
-                              ? `★ ${Number(item.avg_rating).toFixed(1)} (${item.review_count})`
-                              : "No reviews"}
-                          </span>
+                      <article key={item.id} className="vendor-card vendor-card-with-photo">
+                        <div className="vendor-card-photo">
+                          <img
+                            src={item.image_url || getVendorPhoto(item.category, item.vendor_id)}
+                            alt={`${item.vendor_name} — ${item.category}`}
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                          />
                         </div>
 
-                        <h3 className="vendor-name">
-                          <Link to={`/vendors/${item.vendor_id}`} className="back-link">
-                            {item.vendor_name}
-                          </Link>
-                        </h3>
-                        <p className="vendor-location">
-                          {item.city}, {item.county} County
-                        </p>
+                        <div className="vendor-card-body">
+                          <div className="card-top">
+                            <span className="badge">{item.category}</span>
+                            <span className="rating">
+                              {item.avg_rating != null
+                                ? `★ ${Number(item.avg_rating).toFixed(1)} (${item.review_count})`
+                                : "No reviews"}
+                            </span>
+                          </div>
 
-                        {item.note && <p className="board-note">“{item.note}”</p>}
+                          <h3 className="vendor-name">
+                            <Link to={`/vendors/${item.vendor_id}`} className="back-link">
+                              {item.vendor_name}
+                            </Link>
+                          </h3>
+                          <p className="vendor-location">
+                            {item.city}, {item.county} County
+                          </p>
 
-                        <div className="card-bottom">
-                          <Link to={`/vendors/${item.vendor_id}`} className="card-cta">
-                            View vendor →
-                          </Link>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => handleRemoveItem(item.id)}
-                          >
-                            Remove
-                          </button>
+                          {item.note && <p className="board-note">“{item.note}”</p>}
+
+                          <div className="card-bottom">
+                            <Link to={`/vendors/${item.vendor_id}`} className="card-cta">
+                              View vendor →
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => handleRemoveItem(item.id)}
+                            >
+                              Remove
+                            </button>
+                          </div>
                         </div>
                       </article>
                     ))}

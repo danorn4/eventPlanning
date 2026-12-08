@@ -1,3 +1,4 @@
+import { useAuth } from "../context/AuthContext";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -41,6 +42,7 @@ function buildFindVendorsUrl(ev) {
 }
 
 export default function EventsPage() {
+  const { session, loading: authLoading } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlEventId = searchParams.get("eventId");
 
@@ -63,7 +65,7 @@ export default function EventsPage() {
 
   async function loadEvents(selectAfterLoad = null) {
     try {
-      const list = await getEvents(DEMO_CLIENT_ID);
+      const list = await getEvents();
       setEvents(list);
 
       const requestedId =
@@ -87,9 +89,14 @@ export default function EventsPage() {
     }
   }
 
-  useEffect(() => {
-    loadEvents(urlEventId ? Number(urlEventId) : null);
-  }, [urlEventId]);
+useEffect(() => {
+  if (authLoading) return;
+  if (!session) {
+    setLoading(false);
+    return;
+  }
+  loadEvents(urlEventId ? Number(urlEventId) : null);
+}, [urlEventId, session, authLoading]);
 
   async function handleSelectEvent(id) {
     setSelectedId(id);
@@ -207,6 +214,16 @@ export default function EventsPage() {
     }
   }
 
+  if (!authLoading && !session) {
+  return (
+    <main className="container">
+      <div className="status-box">
+        Please <Link to="/login" className="back-link">log in or sign up</Link> to manage your events and bookings.
+      </div>
+    </main>
+  );
+}
+  
   return (
     <main className="container">
       <div className="section-header" style={{ marginBottom: 20 }}>
