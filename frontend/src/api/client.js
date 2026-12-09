@@ -3,26 +3,32 @@ import { supabase } from "../lib/supabase";
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
 async function request(path, options = {}) {
-  const { data } = await supabase.auth.getSession();
-  const token = data?.session?.access_token;
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData?.session?.access_token;
 
-  const headers = { ...(options.headers || {}) };
+  const headers = {
+    ...(options.body ? { "Content-Type": "application/json" } : {}),
+    ...(options.headers || {}),
+  };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const data = await res.json().catch(() => null);
+
   if (!res.ok) {
-    let msg = `API error ${res.status}: ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body.detail) msg = body.detail;
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new Error(msg);
+    const message = Array.isArray(data?.detail)
+      ? data.detail.map((d) => `${d.loc?.slice(1).join(".")}: ${d.msg}`).join(", ")
+      : data?.detail || `Request failed (${res.status})`;
+    throw new Error(message);
   }
-  return res.json();
+
+  return data;
 }
 
 export function getMe() {

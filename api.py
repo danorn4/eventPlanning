@@ -173,7 +173,7 @@ class AvailabilityBulk(BaseModel):
     start_date: date
     end_date: date
     weekdays: list[int] = Field(..., min_length=1)  # 0=Mon ... 6=Sun
-    is_booked: bool = False
+    is_booked: Optional[bool] = False
 
 
 def generate_confirmation_code() -> str:
@@ -1215,7 +1215,7 @@ def toggle_vendor_availability(body: AvailabilityToggle, vendor: dict = Depends(
 
 @app.post("/vendor/availability/bulk")
 def bulk_open_availability(body: AvailabilityBulk, vendor: dict = Depends(get_current_vendor)):
-    """Bulk-open or bulk-block all matching weekdays in a date range."""
+    """Bulk-open, bulk-block, or clear matching weekdays in a date range."""
     from datetime import timedelta
 
     if body.end_date < body.start_date:
@@ -1231,28 +1231,37 @@ def bulk_open_availability(body: AvailabilityBulk, vendor: dict = Depends(get_cu
             dates_to_process.append(curr)
         curr += timedelta(days=1)
 
-    updated = 0
+    changed = 0
     with app_pool.connection() as conn:
-        for d in dates_to_process:
-            existing = conn.execute(
-                "SELECT id, is_booked FROM availability WHERE vendor_id = %s AND date = %s",
-                (vendor["id"], d),
-            ).fetchone()
-            if not existing:
-                conn.execute(
-                    "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, %s)",
-                    (vendor["id"], d, body.is_booked),
-                )
-                updated += 1
-            elif body.is_booked and not existing["is_booked"]:
-                conn.execute(
-                    "UPDATE availability SET is_booked = true WHERE id = %s",
-                    (existing["id"],),
-                )
-                updated += 1
+        if body.is_booked is None:
+            for d in dates_to_process:
+                res = conn.execute(
+                    "DELETE FROM availability WHERE vendor_id = %s AND date = %s RETURNING id",
+                    (vendor["id"], d),
+                ).fetchone()
+                if res:
+                    changed += 1
+        else:
+            for d in dates_to_process:
+                existing = conn.execute(
+                    "SELECT id, is_booked FROM availability WHERE vendor_id = %s AND date = %s",
+                    (vendor["id"], d),
+                ).fetchone()
+                if not existing:
+                    conn.execute(
+                        "INSERT INTO availability (vendor_id, date, is_booked) VALUES (%s, %s, %s)",
+                        (vendor["id"], d, body.is_booked),
+                    )
+                    changed += 1
+                elif existing["is_booked"] != body.is_booked:
+                    conn.execute(
+                        "UPDATE availability SET is_booked = %s WHERE id = %s",
+                        (body.is_booked, existing["id"]),
+                    )
+                    changed += 1
         conn.commit()
 
-    return {"added": updated, "total_matched": len(dates_to_process)}
+    return {"added": changed, "total_matched": len(dates_to_process)}
 
 @app.post("/ask")
 def ask_ai(body: AskRequest):

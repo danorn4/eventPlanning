@@ -251,27 +251,29 @@ export default function VendorPortalPage() {
   }
 
 async function handleBulkAction(isBooked) {
-  if (bulkWeekdays.length === 0) {
-    setError("Select at least one day of the week.");
-    return;
+    if (bulkWeekdays.length === 0) {
+      setError("Select at least one day of the week.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await bulkOpenAvailability(bulkStart, bulkEnd, bulkWeekdays, isBooked);
+      const actionLabel =
+        isBooked === null
+          ? `Cleared ${res.added} dates to not scheduled`
+          : isBooked
+          ? `Blocked ${res.added} dates`
+          : `Added ${res.added} new open dates`;
+      setNotice(`${actionLabel}.`);
+      await loadPortal();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
   }
-  setSaving(true);
-  setError("");
-  setNotice("");
-  try {
-    const res = await bulkOpenAvailability(bulkStart, bulkEnd, bulkWeekdays, isBooked);
-    setNotice(
-      isBooked
-        ? `Blocked ${res.added} dates (${res.total_matched} matched in range).`
-        : `Added ${res.added} new open dates (${res.total_matched} matched in range).`
-    );
-    await loadPortal();
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setSaving(false);
-  }
-}
 
   async function handleToggleDate(dateStr, nextBooked) {
     setError("");
@@ -789,14 +791,24 @@ async function handleBulkAction(isBooked) {
                   </div>
                 </div>
                 <div className="filter-footer">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={saving}
-                    onClick={() => handleBulkAction(true)}
-                  >
-                    {saving ? "Updating..." : "Block Matching Dates"}
-                  </button>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={saving}
+                      onClick={() => handleBulkAction(null)}
+                    >
+                      {saving ? "Updating..." : "Clear (Not Scheduled)"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={saving}
+                      onClick={() => handleBulkAction(true)}
+                    >
+                      {saving ? "Updating..." : "Block Matching Dates"}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className="btn-primary"
