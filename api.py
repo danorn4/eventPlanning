@@ -232,26 +232,50 @@ def _resolve_coordinates(
     county: str,
     latitude: Optional[float],
     longitude: Optional[float],
+    state: str = "UT",
 ) -> tuple[Optional[float], Optional[float]]:
     if latitude is not None and longitude is not None:
         return latitude, longitude
 
-    query = ", ".join(part.strip() for part in [city, county, "Utah"] if part and part.strip())
-    if not query:
-        return None, None
+    clean_city = (city or "").strip()
+    clean_county = (county or "").strip()
+    if clean_county.lower().endswith(" county"):
+        clean_county = clean_county[:-7].strip()
 
-    params = urlencode({"q": query, "format": "json", "limit": 1, "countrycodes": "us"})
-    req = Request(
-        f"https://nominatim.openstreetmap.org/search?{params}",
-        headers={"User-Agent": "EventServicesMarketplace/1.0 (contact@example.com)"},
-    )
-    try:
-        with urlopen(req, timeout=4) as resp:
-            results = json.loads(resp.read().decode("utf-8"))
-        if results:
-            return float(results[0]["lat"]), float(results[0]["lon"])
-    except Exception:
-        pass
+    candidates: list[str] = []
+    if clean_city and state:
+        candidates.append(f"{clean_city}, {state}")
+    if clean_city and clean_county and clean_county.lower() != clean_city.lower():
+        candidates.append(f"{clean_city}, {clean_county} County, {state}")
+    if clean_city:
+        candidates.append(clean_city)
+
+    # Deduplicate while preserving order
+    seen = set()
+    unique_candidates = [c for c in candidates if not (c.lower() in seen or seen.add(c.lower()))]
+
+    for query in unique_candidates:
+        params = urlencode({
+            "q": query,
+            "format": "json",
+            "limit": 1,
+            "countrycodes": "us",
+        })
+        req = Request(
+            f"https://nominatim.openstreetmap.org/search?{params}",
+            headers={
+                "User-Agent": "UtahEventHub/1.0 (admin@utaheventhub.local)",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urlopen(req, timeout=6) as resp:
+                results = json.loads(resp.read().decode("utf-8"))
+            if results:
+                return float(results[0]["lat"]), float(results[0]["lon"])
+        except Exception as exc:
+            print(f"  [WARN] Nominatim error for query '{query}': {exc}")
+
     return None, None
 
 @app.get("/me")
@@ -338,7 +362,15 @@ def list_vendors(
 
     if radius_miles is not None and has_origin:
         conditions.append("v.latitude IS NOT NULL AND v.longitude IS NOT NULL")
-        conditions.append(f"{HAVERSINE_MILES_SQL} <= %(radius_miles)s")
+        conditions.append(
+            f"""(
+                (LOWER(c.name) = 'venue' AND {HAVERSINE_MILES_SQL} <= %(radius_miles)s)
+                OR (
+                    LOWER(c.name) <> 'venue'
+                    AND {HAVERSINE_MILES_SQL} <= COALESCE(v.service_radius_miles, 35)
+                )
+            )"""
+        )
 
     if date_str is not None:
         conditions.append(

@@ -53,7 +53,15 @@ export default function VendorCard({ vendor, guests, eventId }) {
           <h3 className="vendor-name">{vendor.name}</h3>
           <p className="vendor-location">
             {vendor.city}, {vendor.county} County
+            {vendor.distance_miles != null && (
+              <span> · {Number(vendor.distance_miles).toFixed(1)} mi away</span>
+            )}
           </p>
+          {vendor.category?.toLowerCase() !== "venue" && vendor.service_radius_miles && (
+            <p className="service-label" style={{ marginTop: -4, marginBottom: 8 }}>
+              Travels up to {vendor.service_radius_miles} mi from {vendor.city}
+            </p>
+          )}
           <p className="vendor-desc">{vendor.description}</p>
 
           <div className="card-bottom">

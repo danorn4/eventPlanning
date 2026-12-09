@@ -3,11 +3,15 @@ import { Link, useSearchParams } from "react-router-dom";
 import { getCategories, getVendors } from "../api/client";
 import FilterBar from "../components/FilterBar";
 import VendorCard from "../components/VendorCard";
+import VendorMap from "../components/VendorMap";
 
 const EMPTY_FILTERS = {
   q: "",
   category: "",
-  city: "",
+  location: "",
+  radius_miles: "35",
+  lat: "",
+  lng: "",
   guests: "",
   date: "",
   min_price: "",
@@ -30,6 +34,8 @@ export default function SearchPage() {
     max_price: searchParams.get("max_price") || "",
   }));
   const [data, setData] = useState({ items: [], total: 0 });
+  const [mapCenter, setMapCenter] = useState(null);
+  const [viewMode, setViewMode] = useState("split"); // "split" | "map" | "list"
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -44,8 +50,14 @@ export default function SearchPage() {
     setLoading(true);
     setError("");
 
+    const hasLocation = Boolean(filters.location || (filters.lat && filters.lng));
+    const queryParams = {
+      ...filters,
+      radius_miles: hasLocation ? filters.radius_miles : "",
+    };
+
     const timer = setTimeout(() => {
-      getVendors(filters)
+      getVendors(queryParams)
         .then((res) => {
           if (cancelled) return;
           if (Array.isArray(res)) {
@@ -71,11 +83,73 @@ export default function SearchPage() {
     };
   }, [filters]);
 
+  async function handleApplyLocation(locationText) {
+    if (!locationText) {
+      setMapCenter(null);
+      setFilters((f) => ({
+        ...f,
+        location: "",
+        lat: "",
+        lng: "",
+        sort: f.sort === "distance" ? "rating" : f.sort,
+        offset: 0,
+      }));
+      return;
+    }
+
+    setFilters((f) => ({
+      ...f,
+      location: locationText,
+      lat: "",
+      lng: "",
+      sort: "distance",
+      offset: 0,
+    }));
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+        locationText
+      )}&format=json&limit=1&countrycodes=us`;
+      const res = await fetch(url);
+      const results = await res.json();
+      if (Array.isArray(results) && results.length > 0) {
+        setMapCenter([Number(results[0].lat), Number(results[0].lon)]);
+      }
+    } catch {
+      // Backend still geocodes; map will fall back to vendor pins
+    }
+  }
+
+  function handleUseMyLocation() {
+    if (!navigator.geolocation) {
+      setError("Geolocation is not supported by your browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setMapCenter([lat, lng]);
+        setFilters((f) => ({
+          ...f,
+          location: "Current Location",
+          lat: String(lat),
+          lng: String(lng),
+          sort: "distance",
+          offset: 0,
+        }));
+      },
+      () => setError("Could not access your current location.")
+    );
+  }
+
   function handleReset() {
     setFilters(EMPTY_FILTERS);
+    setMapCenter(null);
     setSearchParams({});
   }
 
+  const hasLocation = Boolean(filters.location || (filters.lat && filters.lng));
   const page = Math.floor(filters.offset / filters.limit) + 1;
   const totalPages = Math.max(1, Math.ceil(data.total / filters.limit));
 
@@ -105,6 +179,8 @@ export default function SearchPage() {
         filters={filters}
         onChange={setFilters}
         onReset={handleReset}
+        onApplyLocation={handleApplyLocation}
+        onUseMyLocation={handleUseMyLocation}
       />
 
       {error && (
@@ -114,13 +190,45 @@ export default function SearchPage() {
       )}
 
       {!error && (
-        <div className="results-bar">
+        <div className="results-bar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <span>
             {loading
               ? "Searching..."
               : `Showing ${(data?.items ?? []).length} of ${data?.total ?? 0} vendors`}
           </span>
+
+          <div className="service-controls">
+            <button
+              type="button"
+              className={viewMode === "split" ? "btn-primary" : "btn-secondary"}
+              onClick={() => setViewMode("split")}
+            >
+              Map + List
+            </button>
+            <button
+              type="button"
+              className={viewMode === "map" ? "btn-primary" : "btn-secondary"}
+              onClick={() => setViewMode("map")}
+            >
+              Map
+            </button>
+            <button
+              type="button"
+              className={viewMode === "list" ? "btn-primary" : "btn-secondary"}
+              onClick={() => setViewMode("list")}
+            >
+              List
+            </button>
+          </div>
         </div>
+      )}
+
+      {!error && viewMode !== "list" && (
+        <VendorMap
+          vendors={data?.items ?? []}
+          center={mapCenter}
+          radiusMiles={hasLocation ? Number(filters.radius_miles) : 0}
+        />
       )}
 
       {!loading && !error && (data?.items ?? []).length === 0 && (
@@ -129,16 +237,18 @@ export default function SearchPage() {
         </div>
       )}
 
-      <section className="vendor-grid">
-        {(data?.items ?? []).map((vendor) => (
-          <VendorCard
-            key={vendor.id}
-            vendor={vendor}
-            guests={filters.guests}
-            eventId={eventId}
-          />
-        ))}
-      </section>
+      {viewMode !== "map" && (
+        <section className="vendor-grid">
+          {(data?.items ?? []).map((vendor) => (
+            <VendorCard
+              key={vendor.id}
+              vendor={vendor}
+              guests={filters.guests}
+              eventId={eventId}
+            />
+          ))}
+        </section>
+      )}
 
       {totalPages > 1 && (
         <div className="pagination">
