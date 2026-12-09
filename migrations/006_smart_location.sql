@@ -1,0 +1,8 @@
+ALTER TABLE vendors
+  ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS service_radius_miles INTEGER NOT NULL DEFAULT 35;
+
+CREATE INDEX IF NOT EXISTS idx_vendors_lat_lng
+  ON vendors (latitude, longitude)
+  WHERE latitude IS NOT NULL AND longitude IS NOT NULL;

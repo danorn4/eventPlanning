@@ -12,11 +12,16 @@ import os
 import secrets
 import string
 from typing import Literal, Optional
+import math
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+import json
 
 from dotenv import load_dotenv
+from psycopg import sql
 load_dotenv()
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, params
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from psycopg.rows import dict_row
@@ -150,6 +155,9 @@ class VendorProfileUpsert(BaseModel):
     county: str = Field(..., min_length=2, max_length=80)
     email: Optional[str] = None
     phone: Optional[str] = None
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    service_radius_miles: int = Field(default=35, ge=1, le=500)
 
 
 class ServiceUpsert(BaseModel):
@@ -200,6 +208,51 @@ def get_current_vendor(auth_user: dict = Depends(get_current_auth_user)) -> dict
         raise HTTPException(status_code=404, detail="No vendor profile found for this account.")
     return vendor
 
+def geocode_location(location_query: str) -> Optional[tuple[float, float]]:
+    """Resolve a city/state/ZIP string to (lat, lng) via Nominatim."""
+    q = (location_query or "").strip()
+    if not q:
+        return None
+    params = urlencode({"q": q, "format": "json", "limit": 1, "countrycodes": "us"})
+    req = Request(
+        f"https://nominatim.openstreetmap.org/search?{params}",
+        headers={"User-Agent": "EventServicesMarketplace/1.0"},
+    )
+    try:
+        with urlopen(req, timeout=4) as resp:
+            results = json.loads(resp.read().decode("utf-8"))
+        if results:
+            return float(results[0]["lat"]), float(results[0]["lon"])
+    except Exception:
+        return None
+    return None
+
+def _resolve_coordinates(
+    city: str,
+    county: str,
+    latitude: Optional[float],
+    longitude: Optional[float],
+) -> tuple[Optional[float], Optional[float]]:
+    if latitude is not None and longitude is not None:
+        return latitude, longitude
+
+    query = ", ".join(part.strip() for part in [city, county, "Utah"] if part and part.strip())
+    if not query:
+        return None, None
+
+    params = urlencode({"q": query, "format": "json", "limit": 1, "countrycodes": "us"})
+    req = Request(
+        f"https://nominatim.openstreetmap.org/search?{params}",
+        headers={"User-Agent": "EventServicesMarketplace/1.0 (contact@example.com)"},
+    )
+    try:
+        with urlopen(req, timeout=4) as resp:
+            results = json.loads(resp.read().decode("utf-8"))
+        if results:
+            return float(results[0]["lat"]), float(results[0]["lon"])
+    except Exception:
+        pass
+    return None, None
 
 @app.get("/me")
 def get_me(client: dict = Depends(get_current_client)):
@@ -222,120 +275,157 @@ def list_categories():
     return rows
 
 
+HAVERSINE_MILES_SQL = """
+ROUND((
+  3958.8 * 2 * ASIN(SQRT(
+    POWER(SIN(RADIANS(v.latitude - %(search_lat)s) / 2), 2) +
+    COS(RADIANS(%(search_lat)s)) * COS(RADIANS(v.latitude)) *
+    POWER(SIN(RADIANS(v.longitude - %(search_lng)s) / 2), 2)
+  ))
+)::numeric, 1)
+"""
+
+
+@app.get("/vendors")
 @app.get("/vendors")
 def list_vendors(
-    category: Optional[str] = None,
-    city: Optional[str] = None,
-    county: Optional[str] = None,
     q: Optional[str] = None,
+    category: Optional[str] = None,
+    county: Optional[str] = None,
+    city: Optional[str] = None,
+    location: Optional[str] = None,
+    radius_miles: Optional[float] = Query(default=None, ge=1, le=500),
+    lat: Optional[float] = Query(default=None, ge=-90, le=90),
+    lng: Optional[float] = Query(default=None, ge=-180, le=180),
+    date_str: Optional[date] = Query(default=None, alias="date"),
     guests: Optional[int] = Query(default=None, ge=1),
-    event_date: Optional[date] = Query(default=None, alias="date"),
-    min_price: Optional[float] = Query(default=None, ge=0),
     max_price: Optional[float] = Query(default=None, ge=0),
-    sort: Literal["rating", "price_asc", "price_desc", "name"] = "rating",
-    limit: int = Query(default=12, ge=1, le=50),
+    min_rating: Optional[float] = Query(default=None, ge=0, le=5),
+    sort: Literal["rating", "price_asc", "price_desc", "name", "distance"] = "rating",
+    limit: int = Query(default=12, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    """Search and filter vendors."""
-    params = {
-        "category": category,
-        "city": city,
-        "county": county,
-        "q": f"%{q.strip()}%" if q and q.strip() else None,
-        "guests": guests,
-        "event_date": event_date,
-        "min_price": min_price,
-        "max_price": max_price,
-        "limit": limit,
-        "offset": offset,
+    search_lat, search_lng = lat, lng
+    if (search_lat is None or search_lng is None) and location:
+        search_lat, search_lng = _resolve_coordinates(location, "", None, None)
+
+    has_origin = search_lat is not None and search_lng is not None
+    distance_expr = (
+        f"CASE WHEN v.latitude IS NOT NULL AND v.longitude IS NOT NULL THEN {HAVERSINE_MILES_SQL} ELSE NULL END"
+        if has_origin
+        else "NULL::numeric"
+    )
+
+    conditions = ["1=1"]
+    params: dict = {
+        "search_lat": search_lat,
+        "search_lng": search_lng,
+        "radius_miles": radius_miles,
     }
 
-    where_clauses = []
+    if q:
+        conditions.append("(v.name ILIKE %(q)s OR v.description ILIKE %(q)s OR c.name ILIKE %(q)s)")
+        params["q"] = f"%{q.strip()}%"
     if category:
-        where_clauses.append("LOWER(c.name) = LOWER(%(category)s)")
-    if city:
-        where_clauses.append("v.city ILIKE %(city)s")
+        conditions.append("LOWER(c.name) = LOWER(%(category)s)")
+        params["category"] = category.strip()
     if county:
-        where_clauses.append("v.county ILIKE %(county)s")
-    if params["q"]:
-        where_clauses.append(
-            "(v.name ILIKE %(q)s OR v.description ILIKE %(q)s OR v.city ILIKE %(q)s)"
-        )
-    if event_date:
-        where_clauses.append(
-            "EXISTS (SELECT 1 FROM availability a "
-            "WHERE a.vendor_id = v.id AND a.date = %(event_date)s AND a.is_booked = false)"
-        )
-    if guests is not None:
-        where_clauses.append("sp.starting_price IS NOT NULL")
-    if min_price is not None:
-        where_clauses.append("sp.starting_price >= %(min_price)s")
-    if max_price is not None:
-        where_clauses.append("sp.starting_price <= %(max_price)s")
+        conditions.append("LOWER(v.county) = LOWER(%(county)s)")
+        params["county"] = county.strip()
+    if city:
+        conditions.append("LOWER(v.city) = LOWER(%(city)s)")
+        params["city"] = city.strip()
 
-    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    if radius_miles is not None and has_origin:
+        conditions.append("v.latitude IS NOT NULL AND v.longitude IS NOT NULL")
+        conditions.append(f"{HAVERSINE_MILES_SQL} <= %(radius_miles)s")
+
+    if date_str is not None:
+        conditions.append(
+            """
+            EXISTS (
+                SELECT 1 FROM availability a
+                WHERE a.vendor_id = v.id
+                  AND a.date = %(date_str)s
+                  AND a.is_booked = false
+            )
+            """
+        )
+        params["date_str"] = date_str
+
+    if guests is not None:
+        conditions.append(
+            """
+            EXISTS (
+                SELECT 1 FROM services s
+                WHERE s.vendor_id = v.id
+                  AND (s.min_guests IS NULL OR s.min_guests <= %(guests)s)
+                  AND (s.max_guests IS NULL OR s.max_guests >= %(guests)s)
+            )
+            """
+        )
+        params["guests"] = guests
+
+    if max_price is not None:
+        conditions.append(
+            """
+            EXISTS (
+                SELECT 1 FROM services s
+                WHERE s.vendor_id = v.id
+                  AND s.base_price IS NOT NULL
+                  AND s.base_price <= %(max_price)s
+            )
+            """
+        )
+        params["max_price"] = max_price
 
     order_map = {
-        "rating": "vr.avg_rating DESC NULLS LAST, vr.review_count DESC NULLS LAST, v.name ASC",
-        "price_asc": "sp.starting_price ASC NULLS LAST, v.name ASC",
-        "price_desc": "sp.starting_price DESC NULLS LAST, v.name ASC",
+        "rating": "COALESCE(AVG(r.rating), 0) DESC, COUNT(r.id) DESC, v.name ASC",
+        "price_asc": "MIN(s.base_price) ASC NULLS LAST, v.name ASC",
+        "price_desc": "MAX(s.base_price) DESC NULLS LAST, v.name ASC",
         "name": "v.name ASC",
+        "distance": (
+            f"CASE WHEN v.latitude IS NOT NULL AND v.longitude IS NOT NULL THEN {HAVERSINE_MILES_SQL} ELSE 999999 END ASC, v.name ASC"
+            if has_origin
+            else "COALESCE(AVG(r.rating), 0) DESC, v.name ASC"
+        ),
     }
-    order_sql = order_map[sort]
 
-    base_from = """
-        FROM vendors v
-        JOIN categories c ON c.id = v.category_id
-        LEFT JOIN vendor_ratings vr ON vr.vendor_id = v.id
-        LEFT JOIN LATERAL (
-            SELECT
-                CASE
-                    WHEN s.price_unit = 'per_person' AND CAST(%(guests)s AS INT) IS NOT NULL
-                    THEN s.base_price * CAST(%(guests)s AS INT)
-                    ELSE s.base_price
-                END AS starting_price,
-                s.price_unit AS starting_price_unit,
-                s.name AS starting_service_name
-            FROM services s
-            WHERE s.vendor_id = v.id
-              AND s.is_add_on = false
-              AND (CAST(%(guests)s AS INT) IS NULL OR s.min_guests IS NULL OR s.min_guests <= CAST(%(guests)s AS INT))
-              AND (CAST(%(guests)s AS INT) IS NULL OR s.max_guests IS NULL OR s.max_guests >= CAST(%(guests)s AS INT))
-            ORDER BY
-                CASE
-                    WHEN s.price_unit = 'per_person' AND CAST(%(guests)s AS INT) IS NOT NULL
-                    THEN s.base_price * CAST(%(guests)s AS INT)
-                    ELSE s.base_price
-                END ASC
-            LIMIT 1
-        ) sp ON true
-    """
+    having_clause = ""
+    if min_rating is not None:
+        having_clause = "HAVING COALESCE(AVG(r.rating), 0) >= %(min_rating)s"
+        params["min_rating"] = min_rating
 
-    count_sql = f"SELECT COUNT(*) AS total {base_from} {where_sql}"
-    items_sql = f"""
+    sql = f"""
         SELECT
             v.id,
             v.name,
             c.name AS category,
-            v.description,
             v.city,
             v.county,
-            vr.avg_rating,
-            COALESCE(vr.review_count, 0) AS review_count,
-            sp.starting_price,
-            sp.starting_price_unit,
-            sp.starting_service_name
-        {base_from}
-        {where_sql}
-        ORDER BY {order_sql}
-        LIMIT %(limit)s OFFSET %(offset)s
+            v.latitude,
+            v.longitude,
+            v.service_radius_miles,
+            {distance_expr} AS distance_miles,
+            v.description,
+            ROUND(AVG(r.rating)::numeric, 1) AS avg_rating,
+            COUNT(DISTINCT r.id)::int AS review_count,
+            MIN(s.base_price) AS starting_price
+        FROM vendors v
+        JOIN categories c ON c.id = v.category_id
+        LEFT JOIN reviews r ON r.vendor_id = v.id
+        LEFT JOIN services s ON s.vendor_id = v.id
+        WHERE {" AND ".join(conditions)}
+        GROUP BY v.id, c.name
+        {having_clause}
+        ORDER BY {order_map[sort]}
     """
 
-    with pool.connection() as conn:
-        total = conn.execute(count_sql, params).fetchone()["total"]
-        items = conn.execute(items_sql, params).fetchall()
-
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    with app_pool.connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    total = len(rows)
+    paginated = rows[offset : offset + limit]
+    return {"items": paginated, "total": total}
 
 
 @app.get("/vendors/{vendor_id}")
@@ -991,15 +1081,16 @@ def get_my_vendor(auth_user: dict = Depends(get_current_auth_user)):
     """Return the logged-in user's vendor profile, services, and upcoming availability."""
     with app_pool.connection() as conn:
         vendor = conn.execute(
-            """
-            SELECT v.id, v.name, v.category_id, c.name AS category,
-                   v.description, v.city, v.county, v.email, v.phone
-            FROM vendors v
-            JOIN categories c ON c.id = v.category_id
-            WHERE v.auth_user_id = %s
-            """,
-            (auth_user["id"],),
-        ).fetchone()
+                """
+                SELECT v.id, v.name, v.category_id, c.name AS category,
+                        v.description, v.city, v.county, v.email, v.phone,
+                        v.latitude, v.longitude, v.service_radius_miles
+                FROM vendors v
+                JOIN categories c ON c.id = v.category_id
+                WHERE v.auth_user_id = %s
+                """,
+                (auth_user["id"],),
+            ).fetchone()
 
         if not vendor:
             return {"vendor": None, "services": [], "availability": []}
@@ -1030,30 +1121,86 @@ def get_my_vendor(auth_user: dict = Depends(get_current_auth_user)):
 
 
 @app.post("/vendor/profile", status_code=201)
-def create_vendor_profile(body: VendorProfileUpsert, auth_user: dict = Depends(get_current_auth_user)):
+def create_vendor_profile(
+    body: VendorProfileUpsert,
+    auth_user: dict = Depends(get_current_auth_user),
+):
+    lat, lng = _resolve_coordinates(body.city, body.county, body.latitude, body.longitude)
     with app_pool.connection() as conn:
         existing = conn.execute(
             "SELECT id FROM vendors WHERE auth_user_id = %s",
             (auth_user["id"],),
         ).fetchone()
         if existing:
-            raise HTTPException(status_code=409, detail="Vendor profile already exists.")
+            raise HTTPException(status_code=409, detail="You already have a vendor profile.")
 
         row = conn.execute(
             """
-            INSERT INTO vendors (auth_user_id, name, category_id, description, city, county, email, phone)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, name, category_id, description, city, county, email, phone
+            INSERT INTO vendors (
+                auth_user_id, name, category_id, city, county,
+                email, phone, description, latitude, longitude, service_radius_miles
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
             """,
             (
                 auth_user["id"],
-                body.name.strip(),
+                body.name,
                 body.category_id,
-                body.description.strip() if body.description else None,
-                body.city.strip(),
-                body.county.strip(),
-                body.email.strip() if body.email else auth_user.get("email"),
-                body.phone.strip() if body.phone else None,
+                body.city,
+                body.county,
+                body.email,
+                body.phone,
+                body.description,
+                lat,
+                lng,
+                body.service_radius_miles,
+            ),
+        ).fetchone()
+        conn.commit()
+    return row
+
+
+@app.put("/vendor/profile")
+def update_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_current_vendor)):
+    # If city or county changed and explicit coords weren't passed, re-geocode
+    location_changed = (
+        body.city.strip().lower() != (vendor.get("city") or "").strip().lower()
+        or body.county.strip().lower() != (vendor.get("county") or "").strip().lower()
+    )
+    explicit_lat = body.latitude if body.latitude is not None else (None if location_changed else vendor.get("latitude"))
+    explicit_lng = body.longitude if body.longitude is not None else (None if location_changed else vendor.get("longitude"))
+    lat, lng = _resolve_coordinates(body.city, body.county, explicit_lat, explicit_lng)
+
+    with app_pool.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE vendors
+            SET name = %s,
+                category_id = %s,
+                city = %s,
+                county = %s,
+                email = %s,
+                phone = %s,
+                description = %s,
+                latitude = %s,
+                longitude = %s,
+                service_radius_miles = %s
+            WHERE id = %s
+            RETURNING *
+            """,
+            (
+                body.name,
+                body.category_id,
+                body.city,
+                body.county,
+                body.email,
+                body.phone,
+                body.description,
+                lat,
+                lng,
+                body.service_radius_miles,
+                vendor["id"],
             ),
         ).fetchone()
         conn.commit()
@@ -1061,15 +1208,32 @@ def create_vendor_profile(body: VendorProfileUpsert, auth_user: dict = Depends(g
 
 
 @app.patch("/vendor/profile")
-def update_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_current_vendor)):
+def patch_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_current_vendor)):
+    location_changed = (
+        body.city.strip().lower() != (vendor.get("city") or "").strip().lower()
+        or body.county.strip().lower() != (vendor.get("county") or "").strip().lower()
+    )
+    explicit_lat = body.latitude if body.latitude is not None else (None if location_changed else vendor.get("latitude"))
+    explicit_lng = body.longitude if body.longitude is not None else (None if location_changed else vendor.get("longitude"))
+    lat, lng = _resolve_coordinates(body.city, body.county, explicit_lat, explicit_lng)
+
     with app_pool.connection() as conn:
         row = conn.execute(
             """
             UPDATE vendors
-            SET name = %s, category_id = %s, description = %s,
-                city = %s, county = %s, email = %s, phone = %s
+            SET name = %s,
+                category_id = %s,
+                description = %s,
+                city = %s,
+                county = %s,
+                email = %s,
+                phone = %s,
+                latitude = %s,
+                longitude = %s,
+                service_radius_miles = %s
             WHERE id = %s
-            RETURNING id, name, category_id, description, city, county, email, phone
+            RETURNING id, name, category_id, description, city, county, email, phone,
+                      latitude, longitude, service_radius_miles
             """,
             (
                 body.name.strip(),
@@ -1079,6 +1243,9 @@ def update_vendor_profile(body: VendorProfileUpsert, vendor: dict = Depends(get_
                 body.county.strip(),
                 body.email.strip() if body.email else None,
                 body.phone.strip() if body.phone else None,
+                lat,
+                lng,
+                body.service_radius_miles,
                 vendor["id"],
             ),
         ).fetchone()

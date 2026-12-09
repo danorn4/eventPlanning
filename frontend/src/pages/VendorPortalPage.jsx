@@ -32,6 +32,7 @@ const INITIAL_PROFILE = {
   email: "",
   phone: "",
   description: "",
+  service_radius_miles: "35",
 };
 
 const INITIAL_SERVICE = {
@@ -111,6 +112,7 @@ export default function VendorPortalPage() {
           email: data.vendor.email || "",
           phone: data.vendor.phone || "",
           description: data.vendor.description || "",
+          service_radius_miles: String(data.vendor.service_radius_miles ?? "35"),
         });
       } else if (cats.length > 0) {
         setProfileForm((f) => ({ ...f, category_id: String(cats[0].id) }));
@@ -144,6 +146,7 @@ export default function VendorPortalPage() {
       email: profileForm.email || null,
       phone: profileForm.phone || null,
       description: profileForm.description || null,
+      service_radius_miles: Number(profileForm.service_radius_miles) || 35,
     };
     try {
       if (vendor) {
@@ -903,6 +906,24 @@ async function handleBulkAction(isBooked) {
                     value={profileForm.description}
                     onChange={(e) =>
                       setProfileForm({ ...profileForm, description: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  <span>Service Radius (miles)</span>
+                    {vendor?.latitude != null && vendor?.longitude != null && (
+                      <div className="service-meta field-wide">
+                        Geocoded hub: {Number(vendor.latitude).toFixed(4)}, {Number(vendor.longitude).toFixed(4)}
+                      </div>
+                    )}
+                  <input
+                    type="number"
+                    min="1"
+                    max="500"
+                    required
+                    value={profileForm.service_radius_miles}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, service_radius_miles: e.target.value })
                     }
                   />
                 </label>

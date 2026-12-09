@@ -39,15 +39,15 @@ export function getCategories() {
   return request("/categories");
 }
 
-export function getVendors(filters = {}) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== "" && value !== null && value !== undefined) {
-      params.set(key, String(value));
+export function getVendors(params = {}) {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([key, val]) => {
+    if (val !== "" && val !== null && val !== undefined) {
+      qs.set(key, String(val));
     }
-  }
-  const qs = params.toString();
-  return request(`/vendors${qs ? `?${qs}` : ""}`);
+  });
+  const query = qs.toString();
+  return request(`/vendors${query ? `?${query}` : ""}`);
 }
 
 export function getVendor(id, eventDate = "") {

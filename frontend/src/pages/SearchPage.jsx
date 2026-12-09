@@ -47,7 +47,15 @@ export default function SearchPage() {
     const timer = setTimeout(() => {
       getVendors(filters)
         .then((res) => {
-          if (!cancelled) setData(res);
+          if (cancelled) return;
+          if (Array.isArray(res)) {
+            setData({ items: res, total: res.length });
+          } else {
+            setData({
+              items: Array.isArray(res?.items) ? res.items : [],
+              total: Number(res?.total ?? (Array.isArray(res?.items) ? res.items.length : 0)),
+            });
+          }
         })
         .catch((err) => {
           if (!cancelled) setError(err.message);
@@ -110,19 +118,19 @@ export default function SearchPage() {
           <span>
             {loading
               ? "Searching..."
-              : `Showing ${data.items.length} of ${data.total} vendors`}
+              : `Showing ${(data?.items ?? []).length} of ${data?.total ?? 0} vendors`}
           </span>
         </div>
       )}
 
-      {!loading && !error && data.items.length === 0 && (
+      {!loading && !error && (data?.items ?? []).length === 0 && (
         <div className="status-box">
           No vendors matched those filters. Try widening your search or resetting filters.
         </div>
       )}
 
       <section className="vendor-grid">
-        {data.items.map((vendor) => (
+        {(data?.items ?? []).map((vendor) => (
           <VendorCard
             key={vendor.id}
             vendor={vendor}

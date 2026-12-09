@@ -8,6 +8,7 @@ import EventsPage from "./pages/EventsPage";
 import LoginPage from "./pages/LoginPage";
 import SearchPage from "./pages/SearchPage";
 import VendorDetailPage from "./pages/VendorDetailPage";
+import "leaflet/dist/leaflet.css";
 
 function AppShell() {
   const { client, session, loading: authLoading, signOut } = useAuth();
