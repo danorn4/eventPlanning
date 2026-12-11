@@ -1,20 +1,14 @@
-# Secrets & local env
-.env
-.env.*
-!.env.example
-
 # Python
-.venv/
 venv/
 __pycache__/
 *.pyc
+query_log.jsonl
 
-# Frontend (Node / Vite)
+# Node / Frontend
 node_modules/
 frontend/dist/
 
-# macOS
+# Secrets & OS
+.env
+frontend/.env
 .DS_Store
-
-# Local AI query logs (optional — remove this line if you want to track them)
-query_log.jsonl
